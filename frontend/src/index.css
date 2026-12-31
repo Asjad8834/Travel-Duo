@@ -1,0 +1,141 @@
+@import "tailwindcss";
+@import "maplibre-gl/dist/maplibre-gl.css";
+
+@layer base {
+  :root {
+    --font-display: 'Space Grotesk', system-ui, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #07090f;
+    color: #f1f5f9;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom sleek studio scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.35);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(245, 158, 11, 0.5);
+}
+
+/* Subtle glass panels */
+.studio-glass {
+  background: rgba(11, 15, 25, 0.82);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.studio-card {
+  background: linear-gradient(180deg, rgba(20, 27, 45, 0.72) 0%, rgba(11, 15, 25, 0.88) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* Hide MapLibre ugly default logo spacing inside tightly framed reel stage while keeping clean attribution */
+.maplibregl-ctrl-attrib {
+  background: rgba(7, 9, 15, 0.55) !important;
+  color: rgba(203, 213, 225, 0.65) !important;
+  font-size: 9px !important;
+  border-radius: 6px 0 0 0 !important;
+}
+.maplibregl-ctrl-attrib a {
+  color: rgba(203, 213, 225, 0.75) !important;
+}
+.maplibregl-ctrl-bottom-left {
+  display: none !important;
+}
+
+/* Range input styling */
+input[type="range"].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* Luxury Travel Passport textures & perforated postage stamps */
+.font-serif-luxury {
+  font-family: 'Cormorant Garamond', Georgia, serif;
+}
+
+.passport-leather {
+  background-image:
+    radial-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 0),
+    radial-gradient(rgba(0, 0, 0, 0.22) 1px, transparent 0);
+  background-size: 6px 6px;
+  background-position: 0 0, 3px 3px;
+}
+
+.passport-parchment {
+  background-color: #eadbc3;
+  background-image:
+    radial-gradient(ellipse at 20% 20%, rgba(255, 250, 240, 0.45), transparent 60%),
+    radial-gradient(ellipse at 85% 85%, rgba(168, 134, 88, 0.22), transparent 65%),
+    repeating-linear-gradient(
+      0deg,
+      rgba(92, 68, 38, 0.018) 0px,
+      rgba(92, 68, 38, 0.018) 1px,
+      transparent 1px,
+      transparent 4px
+    );
+}
+
+.postage-stamp {
+  position: relative;
+  background: #fbf7ef;
+  padding: 6px 6px 8px 6px;
+  box-shadow: 0 4px 12px rgba(45, 32, 16, 0.22), 0 1px 2px rgba(45, 32, 16, 0.15);
+  -webkit-mask-image:
+    radial-gradient(circle at 0 0, transparent 3.5px, #000 3.8px),
+    radial-gradient(circle at 100% 0, transparent 3.5px, #000 3.8px),
+    radial-gradient(circle at 0 100%, transparent 3.5px, #000 3.8px),
+    radial-gradient(circle at 100% 100%, transparent 3.5px, #000 3.8px);
+  border: 2px dotted rgba(120, 96, 66, 0.42);
+}
+
+.gold-foil-text {
+  background: linear-gradient(180deg, #fae2a3 0%, #e5bc66 48%, #c9973e 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.65));
+}
+input[type="range"].studio-slider::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.14);
+}
+input[type="range"].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #f59e0b;
+  border: 2px solid #fffbeb;
+  margin-top: -4.5px;
+  box-shadow: 0 0 12px rgba(245, 158, 11, 0.7);
+}

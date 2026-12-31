@@ -1,0 +1,181 @@
+import axios from 'axios';
+import { greatCircleArc, curvedScenicPath, polylineCumulativeDistances, haversineKm } from '../engine/geoEngine';
+
+export const api = axios.create({
+  baseURL: '/api',
+  withCredentials: true,
+  timeout: 12000,
+});
+
+api.interceptors.request.use((config) => {
+  const token = localStorage.getItem('td_token');
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
+function codeToFlag(code) {
+  if (!code || code.length !== 2) return '📍';
+  const upper = code.toUpperCase();
+  return String.fromCodePoint(...[...upper].map((c) => 0x1f1e6 - 65 + c.charCodeAt(0)));
+}
+
+const QUICK_PLACES = [
+  { name: 'New Delhi', country: 'India', countryCode: 'IN', coordinates: [77.209, 28.6139] },
+  { name: 'Chandigarh', country: 'India', countryCode: 'IN', coordinates: [76.7794, 30.7333] },
+  { name: 'Manali', country: 'India', countryCode: 'IN', coordinates: [77.1892, 32.2432] },
+  { name: 'Leh', country: 'India', countryCode: 'IN', coordinates: [77.5771, 34.1526] },
+  { name: 'Mumbai', country: 'India', countryCode: 'IN', coordinates: [72.8777, 19.076] },
+  { name: 'Goa', country: 'India', countryCode: 'IN', coordinates: [73.8278, 15.4909] },
+  { name: 'Port Blair (Andaman)', country: 'India', countryCode: 'IN', coordinates: [92.7265, 11.6234] },
+  { name: 'Bengaluru', country: 'India', countryCode: 'IN', coordinates: [77.5946, 12.9716] },
+  { name: 'Jaipur', country: 'India', countryCode: 'IN', coordinates: [75.7873, 26.9124] },
+  { name: 'Dubai', country: 'United Arab Emirates', countryCode: 'AE', coordinates: [55.2708, 25.2048] },
+  { name: 'Doha', country: 'Qatar', countryCode: 'QA', coordinates: [51.531, 25.2854] },
+  { name: 'Paris', country: 'France', countryCode: 'FR', coordinates: [2.3522, 48.8566] },
+  { name: 'London', country: 'United Kingdom', countryCode: 'GB', coordinates: [-0.1276, 51.5072] },
+  { name: 'Tokyo', country: 'Japan', countryCode: 'JP', coordinates: [139.6917, 35.6895] },
+  { name: 'Singapore', country: 'Singapore', countryCode: 'SG', coordinates: [103.8198, 1.3521] },
+  { name: 'New York', country: 'United States', countryCode: 'US', coordinates: [-74.006, 40.7128] },
+].map((p) => ({ ...p, flag: codeToFlag(p.countryCode), displayName: `${p.name}, ${p.country}` }));
+
+async function directPhotonSearch(q) {
+  const trimmed = (q || '').trim();
+  if (!trimmed) return QUICK_PLACES.slice(0, 10);
+
+  const qLower = trimmed.toLowerCase();
+  const local = QUICK_PLACES.filter(
+    (p) => p.name.toLowerCase().includes(qLower) || p.country.toLowerCase().includes(qLower)
+  );
+
+  try {
+    const res = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(trimmed)}&limit=8&lang=en`);
+    if (!res.ok) return local;
+    const data = await res.json();
+    const remote = (data.features || [])
+      .filter((f) => f.geometry?.coordinates)
+      .map((f) => {
+        const props = f.properties || {};
+        const name = props.name || props.city || props.town || props.state || props.country || trimmed;
+        const country = props.country || '';
+        const countryCode = (props.countrycode || '').toUpperCase();
+        const region = [props.state, country].filter((x) => x && x !== name).join(', ');
+        return {
+          name,
+          country,
+          countryCode,
+          flag: codeToFlag(countryCode),
+          displayName: region ? `${name}, ${region}` : name,
+          coordinates: [
+            Math.round(f.geometry.coordinates[0] * 1e5) / 1e5,
+            Math.round(f.geometry.coordinates[1] * 1e5) / 1e5,
+          ],
+        };
+      });
+
+    const seen = new Set();
+    const merged = [];
+    for (const item of [...local, ...remote]) {
+      const key = `${item.name.toLowerCase()}|${item.countryCode}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(item);
+      }
+      if (merged.length >= 10) break;
+    }
+    return merged;
+  } catch {
+    return local;
+  }
+}
+
+async function directRouteFallback(from, to, mode) {
+  const straightKm = haversineKm(from, to);
+  if (mode === 'flight') {
+    const geometry = greatCircleArc(from, to, 72, 0.08);
+    return { mode, source: 'great-circle', distanceKm: Math.round(straightKm * 10) / 10, geometry };
+  }
+  if (mode === 'ship') {
+    const geometry = curvedScenicPath(from, to, 56, -0.18);
+    const cum = polylineCumulativeDistances(geometry);
+    return { mode, source: 'maritime', distanceKm: Math.round(cum[cum.length - 1] * 10) / 10, geometry };
+  }
+  if (straightKm < 5500) {
+    try {
+      const profile = mode === 'bike' ? 'cycling' : mode === 'walk' ? 'foot' : 'driving';
+      const url = `https://router.project-osrm.org/route/v1/${profile}/${from[0]},${from[1]};${to[0]},${to[1]}?overview=full&geometries=geojson`;
+      const res = await fetch(url);
+      if (res.ok) {
+        const data = await res.json();
+        const coords = data.routes?.[0]?.geometry?.coordinates;
+        if (coords && coords.length >= 2) {
+          const step = Math.max(1, Math.floor(coords.length / 140));
+          const sampled = coords.filter((_, i) => i % step === 0);
+          if (sampled[sampled.length - 1] !== coords[coords.length - 1]) sampled.push(coords[coords.length - 1]);
+          return {
+            mode,
+            source: 'osrm-direct',
+            distanceKm: Math.round((data.routes[0].distance / 1000) * 10) / 10,
+            geometry: sampled,
+          };
+        }
+      }
+    } catch {
+      // fall through
+    }
+  }
+  const geometry = curvedScenicPath(from, to, 56, 0.12);
+  const cum = polylineCumulativeDistances(geometry);
+  return { mode, source: 'curved', distanceKm: Math.round(cum[cum.length - 1] * 10) / 10, geometry };
+}
+
+export const authApi = {
+  register: (data) => api.post('/auth/register', data).then((r) => r.data),
+  login: (data) => api.post('/auth/login', data).then((r) => r.data),
+  logout: () => api.post('/auth/logout').then((r) => r.data),
+  me: () => api.get('/auth/me').then((r) => r.data),
+  updateProfile: (data) => api.put('/auth/profile', data).then((r) => r.data),
+};
+
+export const geoApi = {
+  search: async (q) => {
+    try {
+      const { data } = await api.get('/geo/search', { params: { q }, timeout: 2500 });
+      if (Array.isArray(data?.places)) return data.places;
+    } catch {
+      // Backend offline or restarting — seamlessly query Photon directly!
+    }
+    return directPhotonSearch(q);
+  },
+  route: async (from, to, mode) => {
+    try {
+      const { data } = await api.post('/geo/route', { from, to, mode }, { timeout: 3500 });
+      if (data?.geometry?.length >= 2) return data;
+    } catch {
+      // Backend offline or restarting — seamlessly compute via OSRM / Great Circle directly!
+    }
+    return directRouteFallback(from, to, mode);
+  },
+};
+
+export const tripApi = {
+  explore: () => api.get('/trips/explore').then((r) => r.data.trips || []),
+  mine: () => api.get('/trips').then((r) => r.data.trips || []),
+  bySlug: (slug) => api.get(`/trips/share/${slug}`).then((r) => r.data.trip),
+  create: (trip) => api.post('/trips', trip).then((r) => r.data.trip),
+  update: (id, trip) => api.put(`/trips/${id}`, trip).then((r) => r.data.trip),
+  remove: (id) => api.delete(`/trips/${id}`).then((r) => r.data),
+  like: (id) => api.post(`/trips/${id}/like`).then((r) => r.data),
+  passport: () => api.get('/trips/passport').then((r) => r.data.passport),
+};
+
+export const uploadApi = {
+  photo: (file) => {
+    const fd = new FormData();
+    fd.append('photo', file);
+    return api
+      .post('/uploads/photo', fd, { headers: { 'Content-Type': 'multipart/form-data' } })
+      .then((r) => r.data);
+  },
+};
