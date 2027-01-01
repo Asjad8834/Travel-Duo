@@ -132,6 +132,8 @@ async function directRouteFallback(from, to, mode) {
 
 export const authApi = {
   register: (data) => api.post('/auth/register', data).then((r) => r.data),
+  verifyOtp: (data) => api.post('/auth/verify-otp', data).then((r) => r.data),
+  resendOtp: (data) => api.post('/auth/resend-otp', data).then((r) => r.data),
   login: (data) => api.post('/auth/login', data).then((r) => r.data),
   logout: () => api.post('/auth/logout').then((r) => r.data),
   me: () => api.get('/auth/me').then((r) => r.data),
@@ -178,4 +180,18 @@ export const uploadApi = {
       .post('/uploads/photo', fd, { headers: { 'Content-Type': 'multipart/form-data' } })
       .then((r) => r.data);
   },
+};
+
+export const adminApi = {
+  login: (data) => api.post('/admin/login', data).then((r) => r.data),
+  overview: () => api.get('/admin/overview').then((r) => r.data.overview),
+  users: (q = '') => api.get('/admin/users', { params: { q } }).then((r) => r.data.users || []),
+  updateUser: (id, patch) => api.patch(`/admin/users/${id}`, patch).then((r) => r.data.user),
+  deleteUser: (id) => api.delete(`/admin/users/${id}`).then((r) => r.data),
+  trips: (q = '') => api.get('/admin/trips', { params: { q } }).then((r) => r.data.trips || []),
+  updateTrip: (id, patch) => api.patch(`/admin/trips/${id}`, patch).then((r) => r.data.trip),
+  deleteTrip: (id) => api.delete(`/admin/trips/${id}`).then((r) => r.data),
+  notify: (payload) => api.post('/admin/notify', payload).then((r) => r.data),
+  notifications: () => api.get('/admin/notifications').then((r) => r.data.notifications || []),
+  deleteNotification: (id) => api.delete(`/admin/notifications/${id}`).then((r) => r.data),
 };

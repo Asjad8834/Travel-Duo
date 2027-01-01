@@ -81,7 +81,7 @@ async function createTrip(req, res) {
       speed: Number(payload.speed) || 1,
       trailStyle: payload.trailStyle || 'neon',
       showHud: payload.showHud !== false,
-      showOutro: payload.showOutro !== false,
+      showOutro: Boolean(payload.showOutro),
       showPhotos: payload.showPhotos !== false,
       showDistancePill: payload.showDistancePill !== false,
       unit: payload.unit || 'km',

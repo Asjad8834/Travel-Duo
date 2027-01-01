@@ -223,6 +223,13 @@ export default function PassportPage() {
   };
 
   const handleDownloadPng = async () => {
+    if (!user) {
+      openAuthModal({
+        mode: 'register',
+        reason: 'Create a free account (or sign in) to download your Travel Passport PNG.',
+      });
+      return;
+    }
     setExporting(true);
     try {
       await exportPassportPng({
@@ -344,7 +351,7 @@ export default function PassportPage() {
               className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 via-amber-500 to-orange-500 text-slate-950 font-bold text-xs shadow-[0_0_24px_rgba(245,158,11,0.35)] hover:brightness-110 transition cursor-pointer disabled:opacity-60"
             >
               {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-              Download PNG
+              {user ? 'Download PNG' : 'Sign Up to Export PNG'}
             </button>
           </div>
         </div>

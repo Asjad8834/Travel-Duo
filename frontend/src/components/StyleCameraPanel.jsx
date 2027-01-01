@@ -1,5 +1,5 @@
-import { Globe, Map as MapIcon, Music, Video, Sparkles, Sliders } from 'lucide-react';
-import { MAP_THEMES, CAMERA_MODES } from '../engine/mapStyles';
+import { Globe, Map as MapIcon, Music, Video, Sparkles, Sliders, SunMedium } from 'lucide-react';
+import { MAP_THEMES, LIGHTING_MOODS, CAMERA_MODES } from '../engine/mapStyles';
 import { AUDIO_TRACKS } from '../engine/audioSynth';
 import { useTripStore } from '../store/useTripStore';
 
@@ -62,9 +62,17 @@ export default function StyleCameraPanel({ mode = 'style' }) {
                   <div className="min-w-0">
                     <div className="text-xs font-display font-semibold text-white flex items-center gap-1.5">
                       {theme.name}
-                      {theme.hasTerrain && (
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono-num">
-                          3D DEM
+                      {theme.badge && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-mono-num ${
+                            theme.isVector
+                              ? 'bg-sky-500/20 text-sky-300'
+                              : theme.hasTerrain
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : 'bg-white/10 text-slate-300'
+                          }`}
+                        >
+                          {theme.badge}
                         </span>
                       )}
                     </div>
@@ -103,6 +111,60 @@ export default function StyleCameraPanel({ mode = 'style' }) {
               <MapIcon className="w-4 h-4" /> Flat Map
             </button>
           </div>
+        </div>
+
+        {/* Lighting Mood */}
+        <div className="space-y-2">
+          <div className="text-[11px] font-mono-num uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+            <SunMedium className="w-3.5 h-3.5 text-amber-400" /> 3D Atmosphere Lighting
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {LIGHTING_MOODS.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => updateTripField('lightingMood', m.id)}
+                className={`py-2 px-1 rounded-xl text-[11px] font-semibold border transition cursor-pointer ${
+                  (trip.lightingMood || 'golden') === m.id
+                    ? 'bg-amber-500/20 border-amber-400/70 text-amber-200'
+                    : 'bg-white/[0.03] border-white/[0.08] text-slate-400 hover:text-white'
+                }`}
+              >
+                {m.name.split(' ')[0]}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Cinema Map Enhancements */}
+        <div className="space-y-2">
+          <div className="text-[11px] font-mono-num uppercase tracking-wider text-slate-400">
+            3D Cinema Map FX
+          </div>
+          <ToggleRow
+            label="3D City Buildings"
+            hint="Extruded skyscrapers on Vector themes"
+            checked={trip.show3dBuildings !== false}
+            onChange={(v) => updateTripField('show3dBuildings', v)}
+          />
+          <ToggleRow
+            label="Country Spotlight Glow"
+            hint="Illuminates each country as you arrive"
+            checked={trip.showCountrySpotlight !== false}
+            onChange={(v) => updateTripField('showCountrySpotlight', v)}
+          />
+          <ToggleRow
+            label="3D Elevated Sky Flight Arcs"
+            hint="Flights lift off Earth with ground shadow ribbon"
+            checked={trip.showSkyArcs !== false}
+            onChange={(v) => updateTripField('showSkyArcs', v)}
+          />
+          <ToggleRow
+            label="High-Altitude Aerial Clouds"
+            hint="Subtle drifting clouds beneath flights"
+            checked={trip.showClouds !== false}
+            onChange={(v) => updateTripField('showClouds', v)}
+          />
         </div>
 
         {/* Trail Visual Style */}
@@ -187,9 +249,9 @@ export default function StyleCameraPanel({ mode = 'style' }) {
           onChange={(v) => updateTripField('showPhotos', v)}
         />
         <ToggleRow
-          label="Trip Recap Outro Card"
-          hint="Auto-generated stats finale at the end of your Reel"
-          checked={trip.showOutro !== false}
+          label="Trip Recap Outro Card (in Video)"
+          hint="Optional stats card overlay at the end of exported Reels"
+          checked={Boolean(trip.showOutro)}
           onChange={(v) => updateTripField('showOutro', v)}
         />
         <ToggleRow

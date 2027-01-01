@@ -1,14 +1,21 @@
 import { create } from 'zustand';
-import { authApi } from '../services/api';
+import { authApi, adminApi } from '../services/api';
 
 export const useAuthStore = create((set) => ({
   user: null,
   token: localStorage.getItem('td_token') || null,
   loading: true,
   authModalOpen: false,
+  authModalMode: 'login',
+  authModalReason: '',
 
-  openAuthModal: () => set({ authModalOpen: true }),
-  closeAuthModal: () => set({ authModalOpen: false }),
+  openAuthModal: (opts = {}) =>
+    set({
+      authModalOpen: true,
+      authModalMode: opts.mode || 'login',
+      authModalReason: opts.reason || '',
+    }),
+  closeAuthModal: () => set({ authModalOpen: false, authModalReason: '' }),
 
   initAuth: async () => {
     const token = localStorage.getItem('td_token');
@@ -28,15 +35,35 @@ export const useAuthStore = create((set) => ({
   login: async (email, password) => {
     const { token, user } = await authApi.login({ email, password });
     localStorage.setItem('td_token', token);
-    set({ user, token, authModalOpen: false });
+    set({ user, token, authModalOpen: false, authModalReason: '' });
+    return user;
+  },
+
+  adminLogin: async (email, password) => {
+    const { token, user } = await adminApi.login({ email, password });
+    localStorage.setItem('td_token', token);
+    set({ user, token, authModalOpen: false, authModalReason: '' });
     return user;
   },
 
   register: async (payload) => {
-    const { token, user } = await authApi.register(payload);
+    const res = await authApi.register(payload);
+    if (res.token && res.user) {
+      localStorage.setItem('td_token', res.token);
+      set({ user: res.user, token: res.token, authModalOpen: false, authModalReason: '' });
+    }
+    return res;
+  },
+
+  verifyOtp: async (email, otp) => {
+    const { token, user } = await authApi.verifyOtp({ email, otp });
     localStorage.setItem('td_token', token);
-    set({ user, token, authModalOpen: false });
+    set({ user, token, authModalOpen: false, authModalReason: '' });
     return user;
+  },
+
+  resendOtp: async (email) => {
+    return authApi.resendOtp({ email });
   },
 
   logout: async () => {

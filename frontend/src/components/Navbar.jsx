@@ -35,8 +35,10 @@ export default function Navbar() {
 
   const handleSave = async () => {
     if (!user) {
-      openAuthModal();
-      showToast('Sign in to save & share your journeys in MongoDB.', 'info');
+      openAuthModal({
+        mode: 'register',
+        reason: 'Create a free account (or sign in) to save your journeys to the cloud.',
+      });
       return;
     }
     await saveTripToCloud();
@@ -46,8 +48,10 @@ export default function Navbar() {
     let slug = trip.slug;
     if (!slug) {
       if (!user) {
-        openAuthModal();
-        showToast('Sign in first to save & generate a shareable trip link.', 'info');
+        openAuthModal({
+          mode: 'register',
+          reason: 'Create a free account (or sign in) to save & generate a shareable 3D trip link.',
+        });
         return;
       }
       const saved = await saveTripToCloud();

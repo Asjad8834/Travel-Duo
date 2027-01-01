@@ -30,6 +30,8 @@ export function computeTargetZoomForDistance(distanceKm, aspectRatio = '9:16') {
  */
 export function collectRouteTileUrls(trip, timeline, maxTiles = 160) {
   const theme = MAP_THEMES[trip?.theme] || MAP_THEMES.midnight;
+  // Vector themes use tiny native protobuf tiles loaded automatically by MapLibre
+  if (theme?.isVector || typeof theme?.style === 'string') return [];
   const sources = theme?.style?.sources || {};
   const templates = Object.values(sources)
     .filter((s) => (s.type === 'raster' || s.type === 'raster-dem') && Array.isArray(s.tiles) && s.tiles[0])

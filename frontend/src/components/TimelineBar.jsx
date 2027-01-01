@@ -1,7 +1,9 @@
-import { Play, Pause, RotateCcw, CircleDot, Square } from 'lucide-react';
+import { useState } from 'react';
+import { Play, Pause, RotateCcw, CircleDot, Square, BarChart3 } from 'lucide-react';
 import { useTripStore } from '../store/useTripStore';
 import { reelRecorder } from '../engine/reelRecorder';
 import { formatDistance } from '../engine/stageRenderer';
+import TripSummaryModal from './TripSummaryModal';
 
 function fmtTime(sec) {
   const s = Math.max(0, Math.floor(sec || 0));
@@ -20,6 +22,7 @@ export default function TimelineBar({ readOnly = false }) {
   const setCurrentTime = useTripStore((s) => s.setCurrentTime);
   const updateTripField = useTripStore((s) => s.updateTripField);
   const triggerRecordReel = useTripStore((s) => s.triggerRecordReel);
+  const [summaryOpen, setSummaryOpen] = useState(false);
 
   const totalKm = (trip.legs || []).reduce((sum, l) => sum + (Number(l.distanceKm) || 0), 0);
   const totalDays = Math.max(1, ...(trip.stops || []).map((s) => s.day || 1));
@@ -103,8 +106,19 @@ export default function TimelineBar({ readOnly = false }) {
         </div>
       </div>
 
-      {/* Speed & Record Controls */}
+      {/* Speed, Trip Summary & Record Controls */}
       <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => setSummaryOpen(true)}
+          disabled={isRecording}
+          className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-slate-200 text-xs font-semibold transition disabled:opacity-40 cursor-pointer"
+          title="View Trip Summary"
+        >
+          <BarChart3 className="w-3.5 h-3.5 text-amber-400" />
+          <span className="hidden sm:inline">Trip Summary</span>
+        </button>
+
         <div className="hidden md:flex items-center rounded-xl bg-white/[0.04] border border-white/10 p-0.5">
           {[0.75, 1, 1.5, 2].map((sp) => (
             <button
@@ -143,6 +157,8 @@ export default function TimelineBar({ readOnly = false }) {
           )
         )}
       </div>
+
+      <TripSummaryModal open={summaryOpen} onClose={() => setSummaryOpen(false)} />
     </div>
   );
 }
