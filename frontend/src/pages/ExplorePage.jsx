@@ -31,12 +31,24 @@ export default function ExplorePage() {
 
   const handleLike = async (tripId) => {
     if (!user) {
-      openAuthModal();
+      openAuthModal({ mode: 'login', reason: 'Sign in to like community trips.' });
       return;
     }
     try {
-      const { likes } = await tripApi.like(tripId);
-      setTrips((prev) => prev.map((item) => (item._id === tripId ? { ...item, likes } : item)));
+      const { likes, liked } = await tripApi.like(tripId);
+      setTrips((prev) =>
+        prev.map((item) =>
+          item._id === tripId
+            ? {
+                ...item,
+                likes,
+                likedBy: liked
+                  ? [...(item.likedBy || []), user.id]
+                  : (item.likedBy || []).filter((id) => String(id) !== String(user.id)),
+              }
+            : item
+        )
+      );
     } catch {
       // ignore
     }
@@ -102,9 +114,20 @@ export default function ExplorePage() {
                           <button
                             type="button"
                             onClick={() => handleLike(trip._id)}
-                            className="flex items-center gap-1 hover:text-rose-400 transition cursor-pointer"
+                            className={`flex items-center gap-1 transition cursor-pointer ${
+                              user && (trip.likedBy || []).some((id) => String(id) === String(user.id))
+                                ? 'text-rose-400'
+                                : 'hover:text-rose-400'
+                            }`}
                           >
-                            <Heart className="w-3.5 h-3.5" /> {trip.likes || 0}
+                            <Heart
+                              className={`w-3.5 h-3.5 ${
+                                user && (trip.likedBy || []).some((id) => String(id) === String(user.id))
+                                  ? 'fill-current'
+                                  : ''
+                              }`}
+                            />{' '}
+                            {trip.likes || 0}
                           </button>
                         )}
                       </div>
@@ -117,8 +140,13 @@ export default function ExplorePage() {
                     <div className="mt-4 flex flex-wrap items-center gap-1.5">
                       {(trip.stops || []).map((st, idx) => (
                         <span key={st.id || idx} className="inline-flex items-center gap-1 text-xs">
-                          <span className="px-2 py-0.5 rounded-lg bg-black/40 border border-white/10 text-slate-100">
-                            {st.flag || '📍'} {st.name}
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-black/40 border border-white/10 text-slate-100">
+                            {st.countryCode && (
+                              <span className="text-[9px] font-mono-num font-bold text-amber-300">
+                                {st.countryCode.toUpperCase()}
+                              </span>
+                            )}
+                            {st.name}
                           </span>
                           {idx < trip.stops.length - 1 && (
                             <ArrowRight className="w-3 h-3 text-slate-400" />

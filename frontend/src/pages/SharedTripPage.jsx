@@ -16,15 +16,30 @@ export default function SharedTripPage() {
   const [notFound, setNotFound] = useState(false);
 
   useEffect(() => {
+    let active = true;
+    let playTimer = null;
     setLoading(true);
+    setNotFound(false);
     tripApi
       .bySlug(slug)
       .then((t) => {
+        if (!active) return;
         loadTrip(t);
-        setTimeout(() => setIsPlaying(true), 600);
+        playTimer = setTimeout(() => {
+          if (active) setIsPlaying(true);
+        }, 700);
       })
-      .catch(() => setNotFound(true))
-      .finally(() => setLoading(false));
+      .catch(() => {
+        if (active) setNotFound(true);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+      if (playTimer) clearTimeout(playTimer);
+      setIsPlaying(false);
+    };
   }, [slug]);
 
   if (loading) {

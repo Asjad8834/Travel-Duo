@@ -181,11 +181,14 @@ export const PASSPORT_COVERS = {
 
 function loadImgSafe(url) {
   return new Promise((resolve) => {
+    if (!url) return resolve(null);
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => resolve(img);
     img.onerror = () => resolve(null);
-    img.src = url;
+    // Avoid CORS cache collisions with non-CORS <img> tags on remote URLs
+    const sep = url.includes('?') ? '&' : '?';
+    img.src = url.startsWith('http') ? `${url}${sep}tdcors=1` : url;
   });
 }
 

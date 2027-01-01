@@ -130,6 +130,8 @@ export function createDefaultHimalayanTrip() {
     projection: 'globe',
     aspectRatio: '9:16',
     cameraMode: 'swoop',
+    zoomOffset: 0,
+    dynamicZoom: false,
     lightingMood: 'golden',
     speed: 1,
     trailStyle: 'neon',
@@ -144,6 +146,10 @@ export function createDefaultHimalayanTrip() {
     showSafeZones: false,
     unit: 'km',
     audioTrack: 'horizon',
+    audioVolume: 0.8,
+    customAudioStart: 0,
+    exportQuality: '1080p',
+    exportFps: 60,
     stops,
     legs,
   };
@@ -151,6 +157,7 @@ export function createDefaultHimalayanTrip() {
 
 export const useTripStore = create((set, get) => ({
   trip: createDefaultHimalayanTrip(),
+  tripLoadNonce: 0,
   activeTab: 'route',
   clickToAddMode: false,
   isRouting: false,
@@ -165,6 +172,7 @@ export const useTripStore = create((set, get) => ({
   recordTrigger: 0,
   recordedVideo: null,
   exportModalOpen: false,
+  customAudioMeta: null,
 
   showToast: (message, type = 'info') => {
     set({ toast: { message, type, id: Date.now() } });
@@ -181,6 +189,7 @@ export const useTripStore = create((set, get) => ({
   setIsRecording: (val) => set({ isRecording: val }),
   setRecordedVideo: (vid) => set({ recordedVideo: vid }),
   setExportModalOpen: (open) => set({ exportModalOpen: open }),
+  setCustomAudioMeta: (meta) => set({ customAudioMeta: meta }),
 
   triggerRecordReel: () => {
     const prev = get().recordedVideo;
@@ -202,20 +211,21 @@ export const useTripStore = create((set, get) => ({
 
   loadTrip: (incoming) => {
     const normalizedStops = normalizeStopsWithDays(incoming.stops || []);
-    set({
+    set((s) => ({
       trip: {
         ...createDefaultHimalayanTrip(),
         ...incoming,
         stops: normalizedStops,
         showSafeZones: false,
       },
+      tripLoadNonce: s.tripLoadNonce + 1,
       isPlaying: false,
       currentTime: 0,
-    });
+    }));
   },
 
   newBlankTrip: () => {
-    set({
+    set((s) => ({
       trip: {
         ...createDefaultHimalayanTrip(),
         _id: null,
@@ -253,9 +263,10 @@ export const useTripStore = create((set, get) => ({
         ],
         legs: [fallbackLeg([77.209, 28.6139], [76.7794, 30.7333], 'car', '#f59e0b')],
       },
+      tripLoadNonce: s.tripLoadNonce + 1,
       isPlaying: false,
       currentTime: 0,
-    });
+    }));
     get().refreshLegRoute(0);
   },
 
@@ -514,7 +525,11 @@ export const useTripStore = create((set, get) => ({
 
   reverseRoute: async () => {
     const { trip } = get();
-    const nextStops = [...trip.stops].reverse();
+    const maxDay = Math.max(1, ...(trip.stops || []).map((s) => s.day || 1));
+    const nextStops = [...trip.stops].reverse().map((s) => {
+      const mirroredDay = Math.max(1, maxDay - (s.day || 1) + 1);
+      return { ...s, day: mirroredDay, date: `Day ${mirroredDay}` };
+    });
     const nextLegs = [...trip.legs].reverse().map((leg, i) => ({
       ...leg,
       geometry: [...(leg.geometry || [])].reverse(),

@@ -107,6 +107,16 @@ const tripSchema = new mongoose.Schema(
       enum: ['chase', 'swoop', 'orbit', 'overview'],
       default: 'swoop',
     },
+    zoomOffset: {
+      type: Number,
+      default: 0,
+      min: -4,
+      max: 4,
+    },
+    dynamicZoom: {
+      type: Boolean,
+      default: false,
+    },
     speed: {
       type: Number,
       default: 1,
@@ -116,6 +126,15 @@ const tripSchema = new mongoose.Schema(
       enum: ['neon', 'solid', 'dashed'],
       default: 'neon',
     },
+    lightingMood: {
+      type: String,
+      enum: ['golden', 'daylight', 'twilight'],
+      default: 'golden',
+    },
+    show3dBuildings: { type: Boolean, default: true },
+    showCountrySpotlight: { type: Boolean, default: true },
+    showSkyArcs: { type: Boolean, default: true },
+    showClouds: { type: Boolean, default: true },
     showHud: { type: Boolean, default: true },
     showOutro: { type: Boolean, default: false },
     showPhotos: { type: Boolean, default: true },
@@ -127,8 +146,14 @@ const tripSchema = new mongoose.Schema(
     },
     audioTrack: {
       type: String,
-      enum: ['none', 'horizon', 'wanderlust', 'pulse'],
+      enum: ['none', 'horizon', 'wanderlust', 'pulse', 'odyssey', 'tropics', 'hyperdrive', 'custom'],
       default: 'horizon',
+    },
+    audioVolume: {
+      type: Number,
+      default: 0.8,
+      min: 0,
+      max: 1,
     },
     stops: { type: [stopSchema], default: [] },
     legs: { type: [legSchema], default: [] },

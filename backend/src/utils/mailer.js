@@ -231,7 +231,16 @@ async function sendPassportOtpEmail({ to, name, otp, homeCity }) {
 /**
  * Builds a luxury Travel Passport Dispatch email for Admin notifications (single, selected, or all users).
  */
-function buildAdminNoticeEmail({ name, email, subject, message, badgeLabel = 'OFFICIAL DISPATCH', ctaLabel, ctaUrl }) {
+function buildAdminNoticeEmail({
+  name,
+  email,
+  subject,
+  message,
+  badgeLabel = 'OFFICIAL DISPATCH',
+  ctaLabel,
+  ctaUrl,
+  buttons = [],
+}) {
   const safeName = escapeHtml(name || 'Explorer');
   const safeSubject = escapeHtml(subject || 'Update from Travel-Duo');
   const safeBadge = escapeHtml(badgeLabel || 'OFFICIAL DISPATCH').toUpperCase();
@@ -244,18 +253,40 @@ function buildAdminNoticeEmail({ name, email, subject, message, badgeLabel = 'OF
     .toLocaleDateString('en-US', { day: '2-digit', month: 'short', year: 'numeric' })
     .toUpperCase();
 
-  const ctaBlock =
-    ctaLabel && ctaUrl
-      ? `<table role="presentation" cellspacing="0" cellpadding="0" border="0" align="center" style="margin: 22px auto 8px auto;">
-          <tr>
-            <td align="center" style="border-radius: 12px; background-color: #10203d; border: 1px solid #d4a64a;">
-              <a href="${escapeHtml(ctaUrl)}" target="_blank" style="display:inline-block; padding: 12px 26px; font-size: 13px; font-weight: 700; color: #fae2a3; text-decoration: none; letter-spacing: 0.6px;">
-                ${escapeHtml(ctaLabel)} &rarr;
-              </a>
-            </td>
-          </tr>
-        </table>`
-      : '';
+  // Combine buttons array + legacy single ctaLabel/ctaUrl cleanly
+  const validButtons = Array.isArray(buttons)
+    ? buttons.filter((b) => b && b.label && b.label.trim() && b.url && b.url.trim())
+    : [];
+  if (!validButtons.length && ctaLabel && ctaUrl) {
+    validButtons.push({ label: ctaLabel, url: ctaUrl });
+  }
+
+  const ctaBlock = validButtons.length
+    ? `<table role="presentation" cellspacing="0" cellpadding="0" border="0" align="center" style="margin: 22px auto 8px auto;">
+        <tr>
+          ${validButtons
+            .slice(0, 4)
+            .map((btn, idx) => {
+              const isPrimary = idx === 0;
+              return `<td align="center" style="padding: 4px 6px;">
+                <a href="${escapeHtml(btn.url.trim())}" target="_blank" style="
+                  display: inline-block;
+                  padding: 11px 22px;
+                  border-radius: 12px;
+                  background-color: ${isPrimary ? '#10203d' : '#fbf7ef'};
+                  border: ${isPrimary ? '1px solid #d4a64a' : '2px solid #10203d'};
+                  font-size: 13px;
+                  font-weight: 700;
+                  color: ${isPrimary ? '#fae2a3' : '#10203d'};
+                  text-decoration: none;
+                  letter-spacing: 0.4px;
+                ">${escapeHtml(btn.label.trim())} &rarr;</a>
+              </td>`;
+            })
+            .join('')}
+        </tr>
+      </table>`
+    : '';
 
   const html = `<!DOCTYPE html>
 <html lang="en">
@@ -325,11 +356,12 @@ function buildAdminNoticeEmail({ name, email, subject, message, badgeLabel = 'OF
 </body>
 </html>`;
 
-  const text = `TRAVEL-DUO PASSPORT DISPATCH — ${subject}\n\nHello ${name || 'Explorer'},\n\n${message}${ctaUrl ? `\n\n${ctaLabel || 'Open'}: ${ctaUrl}` : ''}\n\n— Travel-Duo Studio`;
+  const linksText = validButtons.map((b) => `\n${b.label.trim()}: ${b.url.trim()}`).join('');
+  const text = `TRAVEL-DUO PASSPORT DISPATCH — ${subject}\n\nHello ${name || 'Explorer'},\n\n${message}${linksText ? `\n${linksText}` : ''}\n\n— Travel-Duo Studio`;
   return { html, text };
 }
 
-async function sendAdminNoticeEmail({ to, name, subject, message, badgeLabel, ctaLabel, ctaUrl }) {
+async function sendAdminNoticeEmail({ to, name, subject, message, badgeLabel, ctaLabel, ctaUrl, buttons = [] }) {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) {
     throw new Error('RESEND_API_KEY is missing in backend/.env');
@@ -343,6 +375,7 @@ async function sendAdminNoticeEmail({ to, name, subject, message, badgeLabel, ct
     badgeLabel,
     ctaLabel,
     ctaUrl,
+    buttons,
   });
 
   const response = await fetch(RESEND_API_URL, {

@@ -11,6 +11,7 @@ import PassportPage from './pages/PassportPage';
 import SharedTripPage from './pages/SharedTripPage';
 import AdminPage from './pages/AdminPage';
 import { useAuthStore } from './store/useAuthStore';
+import { warmupBackend } from './services/api';
 
 function AppShell() {
   const { pathname } = useLocation();
@@ -38,6 +39,7 @@ export default function App() {
   const initAuth = useAuthStore((s) => s.initAuth);
 
   useEffect(() => {
+    warmupBackend();
     initAuth();
   }, [initAuth]);
 

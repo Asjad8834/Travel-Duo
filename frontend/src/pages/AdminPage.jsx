@@ -28,6 +28,7 @@ import {
   CheckSquare,
   Square,
   Copy,
+  Plus,
 } from 'lucide-react';
 import { adminApi } from '../services/api';
 import { useAuthStore } from '../store/useAuthStore';
@@ -96,8 +97,7 @@ export default function AdminPage() {
   const [mailSubject, setMailSubject] = useState('');
   const [mailMessage, setMailMessage] = useState('');
   const [mailBadge, setMailBadge] = useState('OFFICIAL DISPATCH');
-  const [mailCtaLabel, setMailCtaLabel] = useState('');
-  const [mailCtaUrl, setMailCtaUrl] = useState('');
+  const [mailButtons, setMailButtons] = useState([{ label: '', url: '' }]);
   const [sendingMail, setSendingMail] = useState(false);
   const [mailErr, setMailErr] = useState('');
 
@@ -190,8 +190,13 @@ export default function AdminPage() {
     setMailSubject(n.subject || '');
     setMailMessage(n.message || '');
     setMailBadge(n.badgeLabel || 'OFFICIAL DISPATCH');
-    setMailCtaLabel(n.ctaLabel || '');
-    setMailCtaUrl(n.ctaUrl || '');
+    if (Array.isArray(n.buttons) && n.buttons.length > 0) {
+      setMailButtons(n.buttons.map((b) => ({ label: b.label || '', url: b.url || '' })));
+    } else if (n.ctaLabel || n.ctaUrl) {
+      setMailButtons([{ label: n.ctaLabel || '', url: n.ctaUrl || '' }]);
+    } else {
+      setMailButtons([{ label: '', url: '' }]);
+    }
     setMailErr('');
     setNotifyOpen(true);
   };
@@ -205,6 +210,10 @@ export default function AdminPage() {
       return;
     }
 
+    const validButtons = mailButtons
+      .map((b) => ({ label: b.label.trim(), url: b.url.trim() }))
+      .filter((b) => b.label && b.url);
+
     setSendingMail(true);
     try {
       const res = await adminApi.notify({
@@ -213,15 +222,13 @@ export default function AdminPage() {
         subject: mailSubject,
         message: mailMessage,
         badgeLabel: mailBadge,
-        ctaLabel: mailCtaLabel,
-        ctaUrl: mailCtaUrl,
+        buttons: validButtons,
       });
       showToast(res.message || 'Passport Dispatch sent!', 'success');
       setNotifyOpen(false);
       setMailSubject('');
       setMailMessage('');
-      setMailCtaLabel('');
-      setMailCtaUrl('');
+      setMailButtons([{ label: '', url: '' }]);
       setSelectedUserIds([]);
       if (res.log) {
         setNotifications((prev) => [res.log, ...prev]);
@@ -1103,6 +1110,22 @@ export default function AdminPage() {
                         {n.message}
                       </p>
 
+                      {(n.buttons?.length > 0 || (n.ctaLabel && n.ctaUrl)) && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {(n.buttons?.length > 0 ? n.buttons : [{ label: n.ctaLabel, url: n.ctaUrl }]).map((b, bIdx) => (
+                            <a
+                              key={bIdx}
+                              href={b.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/12 border border-amber-400/30 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/20 transition"
+                            >
+                              {b.label} <ExternalLink className="w-3 h-3" />
+                            </a>
+                          ))}
+                        </div>
+                      )}
+
                       {n.recipients?.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1.5 pt-1">
                           <span className="text-[10px] font-mono-num text-slate-500 uppercase mr-1">To:</span>
@@ -1327,31 +1350,67 @@ export default function AdminPage() {
                 />
               </div>
 
-              {/* Optional CTA Button inside the Email */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-[10px] font-medium text-slate-400 mb-1">
-                    Optional Button Label
+              {/* Optional Action Buttons (Supports 1 to 4 CTA buttons side-by-side in the email!) */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-mono-num uppercase tracking-wider text-slate-400">
+                    Optional Action Buttons ({mailButtons.length}/4)
                   </label>
-                  <input
-                    type="text"
-                    value={mailCtaLabel}
-                    onChange={(e) => setMailCtaLabel(e.target.value)}
-                    placeholder="Open Travel-Duo Studio"
-                    className="w-full px-3 py-2 rounded-xl bg-white/[0.04] border border-white/10 text-xs text-white focus:outline-none focus:border-amber-400/50"
-                  />
+                  {mailButtons.length < 4 && (
+                    <button
+                      type="button"
+                      onClick={() => setMailButtons((prev) => [...prev, { label: '', url: '' }])}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-300 text-[11px] font-semibold transition cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" /> Add Another Button
+                    </button>
+                  )}
                 </div>
-                <div>
-                  <label className="block text-[10px] font-medium text-slate-400 mb-1">
-                    Optional Button URL
-                  </label>
-                  <input
-                    type="url"
-                    value={mailCtaUrl}
-                    onChange={(e) => setMailCtaUrl(e.target.value)}
-                    placeholder="https://asjadiftakhar.com"
-                    className="w-full px-3 py-2 rounded-xl bg-white/[0.04] border border-white/10 text-xs text-white focus:outline-none focus:border-amber-400/50"
-                  />
+
+                <div className="space-y-2">
+                  {mailButtons.map((btn, idx) => (
+                    <div
+                      key={idx}
+                      className="grid grid-cols-1 sm:grid-cols-[1fr_1.2fr_auto] gap-2 items-center p-2.5 rounded-xl bg-white/[0.025] border border-white/[0.07]"
+                    >
+                      <input
+                        type="text"
+                        maxLength={50}
+                        value={btn.label}
+                        onChange={(e) => {
+                          const next = [...mailButtons];
+                          next[idx] = { ...next[idx], label: e.target.value };
+                          setMailButtons(next);
+                        }}
+                        placeholder={idx === 0 ? 'Button 1 Label (Primary)' : `Button ${idx + 1} Label`}
+                        className="w-full px-3 py-2 rounded-lg bg-white/[0.04] border border-white/10 text-xs text-white focus:outline-none focus:border-amber-400/50"
+                      />
+                      <input
+                        type="url"
+                        maxLength={300}
+                        value={btn.url}
+                        onChange={(e) => {
+                          const next = [...mailButtons];
+                          next[idx] = { ...next[idx], url: e.target.value };
+                          setMailButtons(next);
+                        }}
+                        placeholder="https://example.com"
+                        className="w-full px-3 py-2 rounded-lg bg-white/[0.04] border border-white/10 text-xs text-white focus:outline-none focus:border-amber-400/50"
+                      />
+                      {mailButtons.length > 1 ? (
+                        <button
+                          type="button"
+                          onClick={() => setMailButtons((prev) => prev.filter((_, i) => i !== idx))}
+                          title="Remove button"
+                          className="p-2 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/15 transition cursor-pointer justify-self-end"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      ) : (
+                        <div className="hidden sm:block w-8" />
+                      )}
+                    </div>
+                  ))}
                 </div>
               </div>
 

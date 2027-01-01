@@ -1,6 +1,7 @@
 import { MAP_THEMES } from './mapStyles';
 
 const warmedUrls = new Set();
+const vectorTemplateCache = new Map();
 
 function lngLatToTile(lng, lat, z) {
   const clampedLat = Math.max(-85, Math.min(85, lat));
@@ -17,30 +18,108 @@ function lngLatToTile(lng, lat, z) {
   return { x, y, z };
 }
 
-export function computeTargetZoomForDistance(distanceKm, aspectRatio = '9:16') {
+/**
+ * Smooth Reel-ready cruise zoom based on leg distance:
+ * - Short local hops (5-150 km): close & intimate (8.5 - 12.0)
+ * - Medium road trips (200-700 km): rich scenic highway framing (6.4 - 8.2)
+ * - Regional flights (1000-3500 km): sweeping coastlines & ocean (4.1 - 5.6)
+ * - Intercontinental flights (4000-14000 km): dramatic 3D globe overview (2.3 - 3.6)
+ */
+export function computeTargetZoomForDistance(distanceKm, aspectRatio = '9:16', zoomOffset = 0) {
   const d = Math.max(2, distanceKm || 250);
-  const aspectOffset = aspectRatio === '9:16' ? -0.2 : aspectRatio === '16:9' ? 0.2 : 0;
-  return Math.max(4.5, Math.min(12.2, 14.6 - 0.78 * Math.log2(d) + aspectOffset));
+  const aspectOffset = aspectRatio === '9:16' ? -0.25 : aspectRatio === '16:9' ? 0.25 : 0;
+  const z = 15.1 - 0.96 * Math.log2(d) + aspectOffset + (Number(zoomOffset) || 0);
+  return Math.max(1.4, Math.min(14.5, z));
 }
 
 /**
- * Collects the exact raster tile URLs along the entire trip's stops and legs
- * (at both travel zoom, destination zoom, and parent fallback zooms) so MapLibre
- * can pull them instantaneously from browser cache during playback and recording.
+ * Arrival/departure close-up zoom at a city stop.
+ * - Default (dynamicZoom = false): subtle, gentle framing on short/medium legs with smooth pull-out on flights.
+ * - Dynamic Leg Zoom (dynamicZoom = true): pronounced Zoom In -> Zoom Out -> Zoom In arc on every single leg.
  */
-export function collectRouteTileUrls(trip, timeline, maxTiles = 160) {
-  const theme = MAP_THEMES[trip?.theme] || MAP_THEMES.midnight;
-  // Vector themes use tiny native protobuf tiles loaded automatically by MapLibre
-  if (theme?.isVector || typeof theme?.style === 'string') return [];
-  const sources = theme?.style?.sources || {};
-  const templates = Object.values(sources)
-    .filter((s) => (s.type === 'raster' || s.type === 'raster-dem') && Array.isArray(s.tiles) && s.tiles[0])
-    .map((s) => ({
-      template: s.tiles[0],
-      maxzoom: s.maxzoom || 14,
-    }));
+export function computeStopZoomForDistance(
+  distanceKm,
+  aspectRatio = '9:16',
+  zoomOffset = 0,
+  dynamicZoom = false
+) {
+  const cruise = computeTargetZoomForDistance(distanceKm, aspectRatio, zoomOffset);
+  const d = Math.max(2, distanceKm || 250);
+  if (dynamicZoom) {
+    const diveBoost = Math.min(3.6, Math.max(1.85, 1.0 + 0.19 * Math.log2(Math.max(10, d))));
+    return Math.max(3.2, Math.min(15.0, cruise + diveBoost));
+  }
+  const diveBoost = d > 4000 ? 3.0 : d > 1500 ? 2.1 : d > 500 ? 1.2 : 0.55;
+  return Math.max(2.5, Math.min(15.0, cruise + diveBoost));
+}
 
-  if (!templates.length || !trip?.stops?.length) return [];
+/**
+ * Resolves actual tile URL templates for BOTH inline raster styles AND remote OpenFreeMap vector styles!
+ */
+async function resolveTileTemplates(theme) {
+  if (!theme) return [];
+
+  // Inline raster / DEM styles
+  if (theme.style && typeof theme.style === 'object') {
+    const sources = theme.style.sources || {};
+    return Object.values(sources)
+      .filter((s) => (s.type === 'raster' || s.type === 'raster-dem') && Array.isArray(s.tiles) && s.tiles[0])
+      .map((s) => ({
+        template: s.tiles[0],
+        maxzoom: s.maxzoom || 14,
+        zoomBoost: s.tileSize && s.tileSize <= 128 ? 1 : 0,
+      }));
+  }
+
+  // Remote Vector style URL (e.g. OpenFreeMap fiord / liberty)
+  if (typeof theme.style === 'string') {
+    if (vectorTemplateCache.has(theme.style)) {
+      return vectorTemplateCache.get(theme.style);
+    }
+    try {
+      const styleRes = await fetch(theme.style, { mode: 'cors' });
+      if (!styleRes.ok) return [];
+      const styleJson = await styleRes.json();
+      const templates = [];
+
+      for (const src of Object.values(styleJson.sources || {})) {
+        if (Array.isArray(src.tiles) && src.tiles[0]) {
+          templates.push({ template: src.tiles[0], maxzoom: src.maxzoom || 14 });
+        } else if (typeof src.url === 'string') {
+          try {
+            const tjRes = await fetch(src.url, { mode: 'cors' });
+            if (tjRes.ok) {
+              const tj = await tjRes.json();
+              if (Array.isArray(tj.tiles) && tj.tiles[0]) {
+                templates.push({ template: tj.tiles[0], maxzoom: tj.maxzoom || 14 });
+              }
+            }
+          } catch {
+            // skip unreachable tilejson
+          }
+        }
+      }
+
+      vectorTemplateCache.set(theme.style, templates);
+      return templates;
+    } catch {
+      return [];
+    }
+  }
+
+  return [];
+}
+
+/**
+ * Collects exact XYZ tile URLs (Vector PBF OR Raster/DEM) covering the entire journey's
+ * stops and legs at cruise zoom + arrival zoom + parent fallback zooms.
+ */
+export async function collectRouteTileUrls(trip, timeline, maxTiles = 160) {
+  const theme = MAP_THEMES[trip?.theme] || MAP_THEMES.midnight;
+  if (!trip?.stops?.length) return [];
+
+  const templates = await resolveTileTemplates(theme);
+  if (!templates.length) return [];
 
   const tileCoords = new Map();
   const addCoordAround = (lng, lat, z, radius = 1) => {
@@ -62,36 +141,58 @@ export function collectRouteTileUrls(trip, timeline, maxTiles = 160) {
 
   // 1. Pre-warm every leg's travel corridor at its exact cruise zoom + parent zoom
   const legs = timeline?.legMeta || [];
+  const zOff = Number(trip?.zoomOffset) || 0;
   legs.forEach((leg) => {
     const coords = leg.coords || [];
     if (!coords.length) return;
-    const cruiseZ = Math.round(computeTargetZoomForDistance(leg.distanceKm, trip.aspectRatio));
-    const samples = Math.min(8, Math.max(3, Math.ceil(coords.length / 18)));
+    const cruiseZ = Math.round(computeTargetZoomForDistance(leg.distanceKm, trip.aspectRatio, zOff));
+    const samples = Math.min(9, Math.max(4, Math.ceil(coords.length / 16)));
     for (let i = 0; i < samples; i++) {
       const pt = coords[Math.min(coords.length - 1, Math.round((i / (samples - 1 || 1)) * (coords.length - 1)))];
       addCoordAround(pt[0], pt[1], cruiseZ, 1);
-      // Parent zoom tile guarantees crisp fallback with zero blank flashes while zooming!
       if (cruiseZ >= 3) addCoordAround(pt[0], pt[1], cruiseZ - 2, 0);
     }
   });
 
-  // 2. Pre-warm every stop at arrival zoom (slightly zoomed in) + parent zoom
+  // 2. Pre-warm every stop at its arrival close-up zoom + mid-dive zoom + parent zoom
+  const dynZoom = Boolean(trip?.dynamicZoom);
   (trip.stops || []).forEach((stop, idx) => {
     const [lng, lat] = stop.coordinates;
     const adjLeg = legs[Math.max(0, idx - 1)] || legs[0];
-    const stopZ = Math.round(computeTargetZoomForDistance(adjLeg?.distanceKm || 250, trip.aspectRatio)) + 1;
-    addCoordAround(lng, lat, Math.min(12, stopZ), 1);
+    const cruiseZ = Math.round(computeTargetZoomForDistance(adjLeg?.distanceKm || 250, trip.aspectRatio, zOff));
+    const stopZ = Math.round(computeStopZoomForDistance(adjLeg?.distanceKm || 250, trip.aspectRatio, zOff, dynZoom));
+    const midZ = Math.round((cruiseZ + stopZ) / 2);
+    addCoordAround(lng, lat, Math.min(14, stopZ), 1);
+    if (midZ !== stopZ && midZ !== cruiseZ) addCoordAround(lng, lat, Math.min(13, midZ), 0);
     addCoordAround(lng, lat, Math.max(2, stopZ - 2), 0);
   });
 
   const urls = [];
   for (const { z, x, y } of tileCoords.values()) {
-    for (const { template, maxzoom } of templates) {
-      if (z > maxzoom) continue;
-      const url = template.replace('{z}', String(z)).replace('{x}', String(x)).replace('{y}', String(y));
-      if (!warmedUrls.has(url)) {
-        urls.push(url);
-        if (urls.length >= maxTiles) return urls;
+    for (const { template, maxzoom, zoomBoost = 0 } of templates) {
+      const tz = z + zoomBoost;
+      if (tz > maxzoom) continue;
+      if (zoomBoost === 1) {
+        const bx = x * 2;
+        const by = y * 2;
+        for (let dx = 0; dx <= 1; dx++) {
+          for (let dy = 0; dy <= 1; dy++) {
+            const url = template
+              .replace('{z}', String(tz))
+              .replace('{x}', String(bx + dx))
+              .replace('{y}', String(by + dy));
+            if (!warmedUrls.has(url)) {
+              urls.push(url);
+              if (urls.length >= maxTiles) return urls;
+            }
+          }
+        }
+      } else {
+        const url = template.replace('{z}', String(tz)).replace('{x}', String(x)).replace('{y}', String(y));
+        if (!warmedUrls.has(url)) {
+          urls.push(url);
+          if (urls.length >= maxTiles) return urls;
+        }
       }
     }
   }
@@ -99,11 +200,15 @@ export function collectRouteTileUrls(trip, timeline, maxTiles = 160) {
 }
 
 /**
- * Silently warms route tiles into the browser's CORS HTTP cache in small parallel batches.
- * Resolves with stats and calls onProgress(0..1) if provided.
+ * Warms both Vector PBF and Raster/DEM route tiles into the browser's HTTP cache
+ * in parallel batches so MapLibre renders them in <5ms during playback & Reel capture!
  */
-export async function preloadRouteTiles(trip, timeline, { maxTiles = 140, concurrency = 8, timeoutMs = 4500, onProgress } = {}) {
-  const urls = collectRouteTileUrls(trip, timeline, maxTiles);
+export async function preloadRouteTiles(
+  trip,
+  timeline,
+  { maxTiles = 150, concurrency = 10, timeoutMs = 5000, onProgress } = {}
+) {
+  const urls = await collectRouteTileUrls(trip, timeline, maxTiles);
   if (!urls.length) {
     if (onProgress) onProgress(1);
     return { total: 0, loaded: 0 };
@@ -125,12 +230,11 @@ export async function preloadRouteTiles(trip, timeline, { maxTiles = 140, concur
       try {
         const res = await fetch(url, { mode: 'cors', signal: controller.signal });
         if (res.ok) {
-          // Consume body so browser commits full tile into HTTP cache
           await res.arrayBuffer();
           warmedUrls.add(url);
         }
       } catch {
-        // Ignore aborted or individual tile errors
+        // Ignore aborted or transient tile error
       }
       completed++;
       if (onProgress) onProgress(Math.min(1, completed / urls.length));

@@ -3,7 +3,11 @@ import * as maplibregl from 'maplibre-gl';
 import { MAP_THEMES, LIGHTING_MOODS, ASPECT_RATIOS } from '../engine/mapStyles';
 import { buildTimeline, sampleTimeline, getTripBounds } from '../engine/geoEngine';
 import { renderStageOverlay, preloadImage } from '../engine/stageRenderer';
-import { preloadRouteTiles, computeTargetZoomForDistance } from '../engine/tilePreloader';
+import {
+  preloadRouteTiles,
+  computeTargetZoomForDistance,
+  computeStopZoomForDistance,
+} from '../engine/tilePreloader';
 import { reelRecorder } from '../engine/reelRecorder';
 import { travelAudio } from '../engine/audioSynth';
 import { useTripStore } from '../store/useTripStore';
@@ -137,6 +141,7 @@ async function setupCinemaMapLayers(map, trip) {
 
 export default function MapStage({ readOnly = false }) {
   const trip = useTripStore((s) => s.trip);
+  const tripLoadNonce = useTripStore((s) => s.tripLoadNonce);
   const isPlaying = useTripStore((s) => s.isPlaying);
   const currentTime = useTripStore((s) => s.currentTime);
   const isRecording = useTripStore((s) => s.isRecording);
@@ -165,6 +170,9 @@ export default function MapStage({ readOnly = false }) {
   const smoothPitchRef = useRef(42);
   const lastOutroFitRef = useRef(false);
   const lastCountryKeyRef = useRef('');
+  const recordingTargetRef = useRef(null);
+  const prevZoomOffsetRef = useRef(trip.zoomOffset || 0);
+  const wasPlayingRef = useRef(false);
   const [stageSize, setStageSize] = useState({ width: 420, height: 740 });
   const [mapReady, setMapReady] = useState(false);
   const [tileWarmState, setTileWarmState] = useState({ warming: false, progress: 1 });
@@ -283,19 +291,33 @@ export default function MapStage({ readOnly = false }) {
     map.on('render', () => {
       const canvas = overlayCanvasRef.current;
       if (!canvas || !styleReadyRef.current) return;
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
       if (!w || !h) return;
-      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-        canvas.width = Math.round(w * dpr);
-        canvas.height = Math.round(h * dpr);
+
+      const recTarget = recordingTargetRef.current;
+      let targetBufW;
+      let targetBufH;
+      if (recTarget?.active) {
+        // Render overlay natively at exact export resolution (e.g. 1080x1920) — zero upscaling blur!
+        targetBufW = recTarget.width;
+        targetBufH = recTarget.height;
+      } else {
+        const dpr = Math.min(1.75, window.devicePixelRatio || 1);
+        targetBufW = Math.round(w * dpr);
+        targetBufH = Math.round(h * dpr);
+      }
+
+      if (canvas.width !== targetBufW || canvas.height !== targetBufH) {
+        canvas.width = targetBufW;
+        canvas.height = targetBufH;
       }
       const ctx = canvas.getContext('2d');
       ctx.save();
-      ctx.scale(dpr, dpr);
+      ctx.scale(targetBufW / w, targetBufH / h);
       const state = useTripStore.getState();
-      const nowSec = performance.now() / 1000;
+      const nowMs = performance.now();
+      const nowSec = nowMs / 1000;
       renderStageOverlay({
         ctx,
         map,
@@ -309,26 +331,14 @@ export default function MapStage({ readOnly = false }) {
       });
       ctx.restore();
 
-      // Capture synchronized MapLibre WebGL frame + overlay right after MapLibre finishes painting!
+      // 1:1 native-resolution GPU blit straight into the H.264 High Profile encoder!
       if (reelRecorder.isRecording) {
-        reelRecorder.captureFrame(map.getCanvas(), (recCtx, recW, recH) => {
-          renderStageOverlay({
-            ctx: recCtx,
-            map,
-            width: recW,
-            height: recH,
-            trip: state.trip,
-            frame: frameRef.current,
-            timeline: timelineRef.current,
-            timeSec: nowSec,
-            showSafeZones: false,
-            clear: false,
-          });
-        });
+        reelRecorder.captureFrame(map.getCanvas(), canvas, nowMs);
       }
     });
 
     return () => {
+      recordingTargetRef.current = null;
       travelAudio.stop();
       reelRecorder.stop();
       map.remove();
@@ -421,33 +431,92 @@ export default function MapStage({ readOnly = false }) {
     currentTime,
   ]);
 
-  // Click-to-Add-Stop listener on Map
+  // Re-frame map cleanly whenever a different trip is loaded (Explore, My Trips, New Trip, Shared Link)
+  useEffect(() => {
+    if (!tripLoadNonce || !mapReady) return;
+    const map = mapRef.current;
+    if (!map || !trip.stops?.length) return;
+    smoothCenterRef.current = null;
+    smoothZoomRef.current = null;
+    frameRef.current = null;
+    map.fitBounds(getTripBounds(trip.stops), { padding: 56, pitch: 40, bearing: 0, duration: 900, maxZoom: 9.5 });
+  }, [tripLoadNonce, mapReady]);
+
+  // Click-to-Add-Stop listener on Map (with Escape key exit + reverse geocoding for real city names!)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || readOnly) return;
-    const handleClick = (e) => {
+    const handleClick = async (e) => {
       if (!useTripStore.getState().clickToAddMode) return;
       const { lng, lat } = e.lngLat;
-      addStop(
-        {
-          name: `Waypoint ${useTripStore.getState().trip.stops.length + 1}`,
-          country: '',
-          countryCode: '',
-          flag: '📍',
-          coordinates: [Math.round(lng * 1e4) / 1e4, Math.round(lat * 1e4) / 1e4],
-        },
-        'car'
-      );
+      const coords = [Math.round(lng * 1e4) / 1e4, Math.round(lat * 1e4) / 1e4];
       setClickToAddMode(false);
-      showToast('Pinned new stop on the map!', 'success');
+
+      let place = {
+        name: `Pinned Stop ${useTripStore.getState().trip.stops.length + 1}`,
+        country: '',
+        countryCode: '',
+        flag: '📍',
+        coordinates: coords,
+      };
+
+      try {
+        const res = await fetch(
+          `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=jsonv2&accept-language=en`
+        );
+        if (res.ok) {
+          const data = await res.json();
+          const addr = data.address || {};
+          const resolvedName =
+            addr.city || addr.town || addr.village || addr.county || addr.state || data.name;
+          const code = (addr.country_code || '').toUpperCase();
+          if (resolvedName) {
+            place = {
+              name: resolvedName,
+              country: addr.country || '',
+              countryCode: code,
+              flag: code.length === 2 ? String.fromCodePoint(...[...code].map((c) => 0x1f1e6 - 65 + c.charCodeAt(0))) : '📍',
+              coordinates: coords,
+            };
+          }
+        }
+      } catch {
+        // Keep fallback name if offline
+      }
+
+      await addStop(place, 'car');
+      showToast(`Pinned "${place.name}" onto your itinerary!`, 'success');
     };
+
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape' && useTripStore.getState().clickToAddMode) {
+        setClickToAddMode(false);
+      }
+    };
+
     map.on('click', handleClick);
+    window.addEventListener('keydown', handleKeyDown);
     map.getCanvas().style.cursor = clickToAddMode ? 'crosshair' : '';
     return () => {
       map.off('click', handleClick);
+      window.removeEventListener('keydown', handleKeyDown);
       if (map.getCanvas()) map.getCanvas().style.cursor = '';
     };
   }, [clickToAddMode, readOnly, addStop, setClickToAddMode, showToast]);
+
+  // Live preview zoom adjustment when the user drags the Zoom Level slider while paused
+  useEffect(() => {
+    const map = mapRef.current;
+    const nextOffset = Number(trip.zoomOffset) || 0;
+    const delta = nextOffset - prevZoomOffsetRef.current;
+    prevZoomOffsetRef.current = nextOffset;
+    if (!map || !styleReadyRef.current || delta === 0 || isPlaying) return;
+    const nextZ = Math.max(1.4, Math.min(15, map.getZoom() + delta));
+    if (smoothZoomRef.current != null) {
+      smoothZoomRef.current = Math.max(1.4, Math.min(15, smoothZoomRef.current + delta));
+    }
+    map.easeTo({ zoom: nextZ, duration: 180 });
+  }, [trip.zoomOffset, isPlaying]);
 
   // Background HD Tile Pre-Warmer: silently caches all route & stop tiles whenever route or theme changes!
   useEffect(() => {
@@ -467,7 +536,7 @@ export default function MapStage({ readOnly = false }) {
     return () => {
       cancelled = true;
     };
-  }, [mapReady, trip.theme, trip.aspectRatio, timeline]);
+  }, [mapReady, trip.theme, trip.aspectRatio, trip.zoomOffset, trip.dynamicZoom, timeline]);
 
   // Launch Reel Recorder when user hits Record Reel (waits briefly to finish warming route tiles first!)
   useEffect(() => {
@@ -476,44 +545,139 @@ export default function MapStage({ readOnly = false }) {
     if (!map || !timeline.totalDuration) return;
 
     let cancelled = false;
-    const startRecordingPass = async () => {
-      // Ensure route tiles are hot in cache before capturing frame 0 so the Reel has zero blurry tiles!
-      setTileWarmState({ warming: true, progress: 0.2 });
-      await preloadRouteTiles(trip, timeline, { maxTiles: 120, concurrency: 10, timeoutMs: 2800 });
-      if (cancelled) return;
-      setTileWarmState({ warming: false, progress: 1 });
+    const restoreRecordingResolution = () => {
+      recordingTargetRef.current = null;
+      const m = mapRef.current;
+      if (m && typeof m.setPixelRatio === 'function') {
+        try {
+          m.setPixelRatio(window.devicePixelRatio || 1);
+        } catch {
+          // ignore if map disposed
+        }
+      }
+    };
 
-      // Position camera smoothly on stop 0 before starting capture
+    const startRecordingPass = async () => {
+      const exportDim = ASPECT_RATIOS[trip.aspectRatio] || ASPECT_RATIOS['9:16'];
+      const is720 = trip.exportQuality === '720p';
+      const targetW = is720 ? exportDim.hdWidth : exportDim.exportWidth;
+      const targetH = is720 ? exportDim.hdHeight : exportDim.exportHeight;
+
+      // Boost MapLibre WebGL pixelRatio so the 3D map renders NATIVELY at full 1080p (zero upscaling blur!)
+      const cssW = Math.max(120, mapContainerRef.current?.clientWidth || stageSize.width);
+      const cssH = Math.max(120, mapContainerRef.current?.clientHeight || stageSize.height);
+      const nativeRatio = Math.min(4.5, Math.max(window.devicePixelRatio || 1, targetW / cssW, targetH / cssH));
+      recordingTargetRef.current = { active: true, width: targetW, height: targetH };
+      if (typeof map.setPixelRatio === 'function') {
+        try {
+          map.setPixelRatio(nativeRatio);
+        } catch {
+          // ignore
+        }
+      }
+
+      // 1. Pre-warm ALL Vector PBF + Retina Raster tiles along the entire route into browser cache!
+      setTileWarmState({ warming: true, progress: 0.1 });
+      await preloadRouteTiles(trip, timeline, {
+        maxTiles: 220,
+        concurrency: 12,
+        timeoutMs: 4500,
+        onProgress: (p) => {
+          if (!cancelled) setTileWarmState({ warming: true, progress: p * 0.65 });
+        },
+      });
+      if (cancelled) {
+        restoreRecordingResolution();
+        return;
+      }
+
+      // 2. GPU Texture Pre-Flight Sweep: briefly step through key route checkpoints so
+      //    MapLibre decodes & uploads full-res 1080p tile textures directly into GPU VRAM before Frame 0!
+      const legs = timeline.legMeta || [];
+      const zOff = Number(trip.zoomOffset) || 0;
+      const dynZoom = Boolean(trip.dynamicZoom);
+      const checkpoints = [];
+      if (legs.length) {
+        legs.forEach((leg) => {
+          const midPt = leg.coords[Math.floor(leg.coords.length / 2)];
+          if (midPt) {
+            checkpoints.push({
+              center: midPt,
+              zoom: computeTargetZoomForDistance(leg.distanceKm, trip.aspectRatio, zOff),
+            });
+          }
+        });
+        (trip.stops || []).slice(1).forEach((st, idx) => {
+          const adjLeg = legs[Math.min(idx, legs.length - 1)];
+          checkpoints.push({
+            center: st.coordinates,
+            zoom: computeStopZoomForDistance(adjLeg?.distanceKm || 250, trip.aspectRatio, zOff, dynZoom),
+          });
+        });
+      }
+
+      const maxWarmSteps = Math.min(5, checkpoints.length);
+      for (let i = 0; i < maxWarmSteps; i++) {
+        if (cancelled) {
+          restoreRecordingResolution();
+          return;
+        }
+        const cp = checkpoints[Math.floor((i / maxWarmSteps) * checkpoints.length)];
+        map.jumpTo({ center: cp.center, zoom: cp.zoom, pitch: 44, bearing: 0 });
+        setTileWarmState({ warming: true, progress: 0.65 + ((i + 1) / (maxWarmSteps + 1)) * 0.3 });
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      if (cancelled) {
+        restoreRecordingResolution();
+        return;
+      }
+
+      // 3. Position camera on stop 0 and wait cleanly for MapLibre to finish painting native 1080p frame 0
       const firstStop = trip.stops?.[0];
-      const firstLeg = timeline.legMeta?.[0];
+      const firstLeg = legs[0];
       if (firstStop && firstLeg) {
-        const initZ = computeTargetZoomForDistance(firstLeg.distanceKm, trip.aspectRatio);
+        const initZ = computeStopZoomForDistance(firstLeg.distanceKm, trip.aspectRatio, zOff, dynZoom);
         map.jumpTo({ center: firstStop.coordinates, zoom: initZ, pitch: 48, bearing: 0 });
         smoothCenterRef.current = [...firstStop.coordinates];
         smoothZoomRef.current = initZ;
         smoothPitchRef.current = 48;
         smoothBearingRef.current = 0;
-        // Brief pause so GPU paints frame 0 crisply before recorder captures it
-        await new Promise((r) => setTimeout(r, 220));
-      }
-      if (cancelled) return;
 
-      const exportDim = ASPECT_RATIOS[trip.aspectRatio] || ASPECT_RATIOS['9:16'];
+        await new Promise((resolve) => {
+          if (map.loaded()) return setTimeout(resolve, 180);
+          const done = () => {
+            clearTimeout(fallback);
+            map.off('idle', done);
+            resolve();
+          };
+          const fallback = setTimeout(done, 1100);
+          map.once('idle', done);
+        });
+      }
+      if (cancelled) {
+        restoreRecordingResolution();
+        return;
+      }
+      setTileWarmState({ warming: false, progress: 1 });
+
       currentTimeRef.current = 0;
       lastOutroFitRef.current = false;
 
       const ok = reelRecorder.start({
-        width: exportDim.exportWidth,
-        height: exportDim.exportHeight,
+        width: targetW,
+        height: targetH,
+        fps: trip.exportFps || 60,
         audioTrack: trip.audioTrack,
         onComplete: (video) => {
+          restoreRecordingResolution();
           travelAudio.stop();
           setIsRecording(false);
           setIsPlaying(false);
           setRecordedVideo(video);
-          showToast(`Reel ready! (${video.sizeMb} MB ${video.label})`, 'success');
+          showToast(`Reel ready! (${video.sizeMb} MB · ${video.label})`, 'success');
         },
         onError: () => {
+          restoreRecordingResolution();
           travelAudio.stop();
           setIsRecording(false);
           setIsPlaying(false);
@@ -523,25 +687,52 @@ export default function MapStage({ readOnly = false }) {
 
       if (ok) {
         if (trip.audioTrack && trip.audioTrack !== 'none') {
+          travelAudio.setVolume(trip.audioVolume ?? 0.8);
+          travelAudio.setCustomOffset(trip.customAudioStart || 0);
           travelAudio.start(trip.audioTrack);
         }
         setCurrentTime(0);
         setIsPlaying(true);
+      } else {
+        restoreRecordingResolution();
       }
     };
 
     startRecordingPass();
     return () => {
       cancelled = true;
+      if (!reelRecorder.isRecording) {
+        restoreRecordingResolution();
+      }
     };
   }, [recordTrigger]);
 
-  // Handle soundtrack play/pause when not recording
+  // Sync volume & custom audio offset live
   useEffect(() => {
-    if (isRecording) return;
-    if (isPlaying && trip.audioTrack && trip.audioTrack !== 'none') {
-      travelAudio.start(trip.audioTrack);
-    } else {
+    travelAudio.setVolume(trip.audioVolume ?? 0.8);
+  }, [trip.audioVolume]);
+
+  useEffect(() => {
+    travelAudio.setCustomOffset(trip.customAudioStart || 0);
+  }, [trip.customAudioStart]);
+
+  // Handle soundtrack play/pause when not recording (preserves live Director panel track previews!)
+  useEffect(() => {
+    if (isRecording) {
+      wasPlayingRef.current = false;
+      return;
+    }
+    if (isPlaying) {
+      wasPlayingRef.current = true;
+      if (trip.audioTrack && trip.audioTrack !== 'none') {
+        travelAudio.setVolume(trip.audioVolume ?? 0.8);
+        travelAudio.setCustomOffset(trip.customAudioStart || 0);
+        travelAudio.start(trip.audioTrack);
+      } else {
+        travelAudio.stop();
+      }
+    } else if (wasPlayingRef.current || trip.audioTrack === 'none') {
+      wasPlayingRef.current = false;
       travelAudio.stop();
     }
   }, [isPlaying, trip.audioTrack, isRecording]);
@@ -592,52 +783,97 @@ export default function MapStage({ readOnly = false }) {
         } else {
           const targetPos = frame.position;
           const legDist = Math.max(2, frame.activeLeg?.distanceKm || 250);
+          const curTrip = useTripStore.getState().trip;
+          const zOff = Number(curTrip.zoomOffset) || 0;
+          const dynZoom = Boolean(curTrip.dynamicZoom);
 
-          const baseZoom = computeTargetZoomForDistance(legDist, trip.aspectRatio);
+          const cruiseZoom = computeTargetZoomForDistance(legDist, trip.aspectRatio, zOff);
+          let stopZoom = computeStopZoomForDistance(legDist, trip.aspectRatio, zOff, dynZoom);
 
-          let targetZoom = baseZoom;
-          let targetPitch = legDist > 3000 ? 40 : 48;
+          if (dynZoom && frame.phase === 'stop' && frame.activeStopIndex > 0) {
+            const nextLeg = timeline.legMeta?.[frame.activeStopIndex];
+            if (nextLeg) {
+              const nextStopZoom = computeStopZoomForDistance(
+                Math.max(2, nextLeg.distanceKm || 250),
+                trip.aspectRatio,
+                zOff,
+                true
+              );
+              const blendT = frame.segProgress * frame.segProgress * (3 - 2 * frame.segProgress);
+              stopZoom = stopZoom + (nextStopZoom - stopZoom) * blendT;
+            }
+          }
+
+          const arcPower = dynZoom ? 0.72 : 0.78;
+          const cruiseArc =
+            frame.phase === 'travel' ? Math.pow(Math.max(0, Math.sin(Math.PI * frame.segProgress)), arcPower) : 0;
+
+          let targetZoom = cruiseZoom;
+          let targetPitch = legDist > 3500 ? 28 : legDist > 1200 ? 38 : 48;
           let targetBearing = smoothBearingRef.current;
 
           if (mode === 'swoop') {
-            const maxPullback = Math.min(0.55, Math.max(0.2, Math.log10(legDist) * 0.14));
-            const swoopDelta =
-              frame.phase === 'travel'
-                ? -Math.sin(Math.PI * frame.segProgress) * maxPullback
-                : Math.min(0.65, 0.3 + 0.6 / Math.max(1, Math.log10(legDist)));
-            targetZoom = Math.max(4.2, Math.min(12.6, baseZoom + swoopDelta));
-            targetPitch = frame.phase === 'stop' ? 52 : legDist > 3000 ? 38 : 46;
-            targetBearing = Math.sin(t * 0.25) * 14;
+            targetZoom = stopZoom - (stopZoom - cruiseZoom) * cruiseArc;
+            if (dynZoom) {
+              const cruisePitch = legDist > 3500 ? 24 : legDist > 1000 ? 34 : 40;
+              targetPitch = 52 - (52 - cruisePitch) * cruiseArc;
+            } else {
+              targetPitch = frame.phase === 'stop' ? 50 : legDist > 3500 ? 24 + (1 - cruiseArc) * 22 : 44;
+            }
+            targetBearing = Math.sin(t * 0.24) * 12;
           } else if (mode === 'chase') {
-            targetZoom = Math.max(4.8, Math.min(12.8, baseZoom + 0.65));
-            targetPitch = legDist > 3000 ? 46 : 56;
-            targetBearing = ((frame.bearing - 180) * 0.22) % 45;
+            const chaseCruise = Math.min(14.5, cruiseZoom + (dynZoom ? 0.5 : 0.6));
+            targetZoom = stopZoom - (stopZoom - chaseCruise) * cruiseArc;
+            targetPitch = dynZoom
+              ? 56 - (56 - (legDist > 3500 ? 32 : 44)) * cruiseArc
+              : legDist > 3500
+                ? 34 + (1 - cruiseArc) * 20
+                : 54;
+            targetBearing = ((frame.bearing - 180) * 0.2) % 40;
           } else if (mode === 'orbit') {
-            targetZoom = Math.max(4.5, Math.min(12.4, baseZoom + 0.2));
-            targetPitch = legDist > 3000 ? 42 : 50;
+            const orbitCruise = Math.min(14.2, cruiseZoom + 0.2);
+            targetZoom = stopZoom - (stopZoom - orbitCruise) * cruiseArc;
+            targetPitch = dynZoom
+              ? 52 - (52 - (legDist > 3500 ? 28 : 40)) * cruiseArc
+              : legDist > 3500
+                ? 30 + (1 - cruiseArc) * 18
+                : 48;
             targetBearing = (t * 14) % 360;
           }
 
           if (!smoothCenterRef.current) {
-            // Start smoothly from the map's current camera instead of a jarring snap!
-            const curC = map.getCenter();
-            smoothCenterRef.current = [curC.lng, curC.lat];
-            smoothZoomRef.current = map.getZoom();
-            smoothBearingRef.current = map.getBearing();
-            smoothPitchRef.current = map.getPitch();
+            if (dynZoom) {
+              smoothCenterRef.current = [...targetPos];
+              smoothZoomRef.current = targetZoom;
+              smoothBearingRef.current = targetBearing;
+              smoothPitchRef.current = targetPitch;
+            } else {
+              const curC = map.getCenter();
+              smoothCenterRef.current = [curC.lng, curC.lat];
+              smoothZoomRef.current = map.getZoom();
+              smoothBearingRef.current = map.getBearing();
+              smoothPitchRef.current = map.getPitch();
+            }
           }
 
-          // Velocity-capped silky camera glide so map tiles always stay sharp during zoom transitions
-          const centerLerp = 0.085;
+          const centerLerp = dynZoom ? 0.13 : 0.09;
           smoothCenterRef.current = [
             smoothCenterRef.current[0] + (targetPos[0] - smoothCenterRef.current[0]) * centerLerp,
             smoothCenterRef.current[1] + (targetPos[1] - smoothCenterRef.current[1]) * centerLerp,
           ];
-          const rawZoomStep = (targetZoom - smoothZoomRef.current) * 0.055;
-          const clampedZoomStep = Math.max(-0.07, Math.min(0.07, rawZoomStep));
+          const maxZoomStep = dynZoom
+            ? legDist > 3000
+              ? 0.16
+              : 0.13
+            : legDist > 3000
+              ? 0.095
+              : 0.065;
+          const zoomLerp = dynZoom ? 0.16 : 0.068;
+          const rawZoomStep = (targetZoom - smoothZoomRef.current) * zoomLerp;
+          const clampedZoomStep = Math.max(-maxZoomStep, Math.min(maxZoomStep, rawZoomStep));
           smoothZoomRef.current += clampedZoomStep;
-          smoothPitchRef.current += (targetPitch - smoothPitchRef.current) * 0.05;
-          smoothBearingRef.current += (targetBearing - smoothBearingRef.current) * 0.035;
+          smoothPitchRef.current += (targetPitch - smoothPitchRef.current) * (dynZoom ? 0.1 : 0.055);
+          smoothBearingRef.current += (targetBearing - smoothBearingRef.current) * (dynZoom ? 0.05 : 0.035);
 
           map.jumpTo({
             center: smoothCenterRef.current,
@@ -666,25 +902,36 @@ export default function MapStage({ readOnly = false }) {
     let rafId;
     let lastTs = performance.now();
     let lastStoreSync = 0;
+    let smoothDt = 1 / 60;
 
     if (currentTimeRef.current >= timeline.totalDuration - 0.05) {
       currentTimeRef.current = 0;
       smoothCenterRef.current = null;
+      smoothZoomRef.current = null;
       lastOutroFitRef.current = false;
+    } else if (currentTimeRef.current < 0.05 && useTripStore.getState().trip.dynamicZoom) {
+      smoothCenterRef.current = null;
+      smoothZoomRef.current = null;
     }
 
     const tick = (now) => {
-      const dt = Math.min(0.06, (now - lastTs) / 1000);
+      const rawDt = Math.max(0.004, (now - lastTs) / 1000);
       lastTs = now;
 
+      // Exponentially smoothed delta time eliminates per-frame velocity micro-jitter while keeping audio in sync!
+      const isRec = reelRecorder.isRecording;
+      const clampedRaw = Math.min(isRec ? 0.028 : 0.045, rawDt);
+      smoothDt = smoothDt * 0.72 + clampedRaw * 0.28;
+
       const speed = useTripStore.getState().trip.speed || 1;
-      const nextT = currentTimeRef.current + dt * speed;
+      const nextT = currentTimeRef.current + smoothDt * speed;
       currentTimeRef.current = Math.min(timeline.totalDuration, nextT);
 
       applyFrame(currentTimeRef.current, { updateCamera: true });
 
-      // Throttle Zustand timeline state updates to ~20fps so React sliders stay buttery
-      if (now - lastStoreSync > 50) {
+      // Minimal React UI sync during recording (4Hz) so 100% of frame budget goes to silky 60fps WebGL + encoder
+      const syncInterval = isRec ? 250 : 100;
+      if (now - lastStoreSync > syncInterval) {
         lastStoreSync = now;
         setCurrentTime(currentTimeRef.current);
       }

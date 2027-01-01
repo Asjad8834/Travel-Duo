@@ -277,7 +277,17 @@ async function notifyUsers(req, res) {
       badgeLabel = 'OFFICIAL DISPATCH',
       ctaLabel = '',
       ctaUrl = '',
+      buttons = [],
     } = req.body || {};
+
+    const cleanButtons = (Array.isArray(buttons) ? buttons : [])
+      .filter((b) => b && typeof b.label === 'string' && typeof b.url === 'string' && b.label.trim() && b.url.trim())
+      .slice(0, 4)
+      .map((b) => ({ label: b.label.trim().slice(0, 50), url: b.url.trim().slice(0, 300) }));
+
+    if (!cleanButtons.length && ctaLabel && ctaUrl) {
+      cleanButtons.push({ label: ctaLabel.trim().slice(0, 50), url: ctaUrl.trim().slice(0, 300) });
+    }
 
     if (!subject || !subject.trim() || !message || !message.trim()) {
       return res.status(400).json({ message: 'Both subject and message are required.' });
@@ -314,8 +324,7 @@ async function notifyUsers(req, res) {
           subject: subject.trim(),
           message: message.trim(),
           badgeLabel: (badgeLabel || 'OFFICIAL DISPATCH').trim(),
-          ctaLabel: (ctaLabel || '').trim(),
-          ctaUrl: (ctaUrl || '').trim(),
+          buttons: cleanButtons,
         });
         sentCount++;
         recipients.push({ userId: u._id, name: u.name, email: u.email, status: 'sent' });
@@ -339,8 +348,9 @@ async function notifyUsers(req, res) {
       subject: subject.trim(),
       message: message.trim(),
       badgeLabel: (badgeLabel || 'OFFICIAL DISPATCH').trim(),
-      ctaLabel: (ctaLabel || '').trim(),
-      ctaUrl: (ctaUrl || '').trim(),
+      ctaLabel: cleanButtons[0]?.label || '',
+      ctaUrl: cleanButtons[0]?.url || '',
+      buttons: cleanButtons,
       targetMode,
       sentCount,
       failedCount,

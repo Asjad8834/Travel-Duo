@@ -45,23 +45,21 @@ export default function Navbar() {
   };
 
   const handleShare = async () => {
-    let slug = trip.slug;
-    if (!slug) {
-      if (!user) {
-        openAuthModal({
-          mode: 'register',
-          reason: 'Create a free account (or sign in) to save & generate a shareable 3D trip link.',
-        });
-        return;
-      }
-      const saved = await saveTripToCloud();
-      slug = saved?.slug;
+    if (!user) {
+      openAuthModal({
+        mode: 'register',
+        reason: 'Create a free account (or sign in) to save & generate a shareable 3D trip link.',
+      });
+      return;
     }
+    // Always sync latest edits before copying the shareable link!
+    const saved = await saveTripToCloud();
+    const slug = saved?.slug || trip.slug;
     if (slug) {
       const shareUrl = `${window.location.origin}/trip/${slug}`;
       try {
         await navigator.clipboard.writeText(shareUrl);
-        showToast('Shareable 3D trip link copied to clipboard!', 'success');
+        showToast('Saved & copied shareable 3D trip link!', 'success');
       } catch {
         showToast(shareUrl, 'info');
       }
@@ -204,7 +202,7 @@ export default function Navbar() {
         ) : (
           <button
             type="button"
-            onClick={openAuthModal}
+            onClick={() => openAuthModal({ mode: 'login' })}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-semibold text-white transition cursor-pointer"
           >
             <User className="w-3.5 h-3.5 text-amber-400" />

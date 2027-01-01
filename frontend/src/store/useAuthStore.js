@@ -9,12 +9,14 @@ export const useAuthStore = create((set) => ({
   authModalMode: 'login',
   authModalReason: '',
 
-  openAuthModal: (opts = {}) =>
+  openAuthModal: (opts) => {
+    const safe = opts && typeof opts === 'object' && !('nativeEvent' in opts) ? opts : {};
     set({
       authModalOpen: true,
-      authModalMode: opts.mode || 'login',
-      authModalReason: opts.reason || '',
-    }),
+      authModalMode: safe.mode || 'login',
+      authModalReason: safe.reason || '',
+    });
+  },
   closeAuthModal: () => set({ authModalOpen: false, authModalReason: '' }),
 
   initAuth: async () => {

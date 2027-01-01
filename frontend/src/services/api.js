@@ -9,6 +9,12 @@ export const api = axios.create({
   timeout: 25000,
 });
 
+// Quietly wake Render backend in the background on app startup so auth/save is snappy
+export function warmupBackend() {
+  if (!API_ORIGIN) return;
+  fetch(`${API_ORIGIN}/api/health`, { mode: 'cors' }).catch(() => {});
+}
+
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('td_token');
   if (token) {
@@ -179,10 +185,11 @@ export const geoApi = {
   },
   route: async (from, to, mode) => {
     try {
-      const { data } = await api.post('/geo/route', { from, to, mode }, { timeout: 3500 });
+      // Short timeout so Render cold starts never delay route previews — OSRM direct runs immediately!
+      const { data } = await api.post('/geo/route', { from, to, mode }, { timeout: 1800 });
       if (data?.geometry?.length >= 2) return data;
     } catch {
-      // Backend offline or restarting — seamlessly compute via OSRM / Great Circle directly!
+      // Backend waking up or offline — seamlessly compute via OSRM / Great Circle directly!
     }
     return directRouteFallback(from, to, mode);
   },

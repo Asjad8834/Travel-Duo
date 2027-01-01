@@ -8,6 +8,7 @@ export default function PlaceSearchInput({ onSelect, placeholder = 'Search city,
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const wrapRef = useRef(null);
+  const reqIdRef = useRef(0);
 
   useEffect(() => {
     const onDocClick = (e) => {
@@ -21,17 +22,24 @@ export default function PlaceSearchInput({ onSelect, placeholder = 'Search city,
 
   useEffect(() => {
     if (!open) return;
+    const currentReq = ++reqIdRef.current;
     const timer = setTimeout(async () => {
       setLoading(true);
       try {
         const places = await geoApi.search(query);
-        setResults(places);
+        if (reqIdRef.current === currentReq) {
+          setResults(places);
+        }
       } catch {
-        setResults([]);
+        if (reqIdRef.current === currentReq) {
+          setResults([]);
+        }
       } finally {
-        setLoading(false);
+        if (reqIdRef.current === currentReq) {
+          setLoading(false);
+        }
       }
-    }, query ? 240 : 0);
+    }, query ? 220 : 0);
     return () => clearTimeout(timer);
   }, [query, open]);
 
@@ -39,6 +47,15 @@ export default function PlaceSearchInput({ onSelect, placeholder = 'Search city,
     onSelect(place);
     setQuery('');
     setOpen(false);
+  };
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'Escape') {
+      setOpen(false);
+    } else if (e.key === 'Enter' && open && results.length > 0) {
+      e.preventDefault();
+      handlePick(results[0]);
+    }
   };
 
   return (
@@ -53,6 +70,7 @@ export default function PlaceSearchInput({ onSelect, placeholder = 'Search city,
           type="text"
           value={query}
           onFocus={() => setOpen(true)}
+          onKeyDown={handleKeyDown}
           onChange={(e) => {
             setQuery(e.target.value);
             setOpen(true);
@@ -75,7 +93,9 @@ export default function PlaceSearchInput({ onSelect, placeholder = 'Search city,
                 className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-white/[0.07] transition cursor-pointer"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="text-base shrink-0">{place.flag || '📍'}</span>
+                  <span className="inline-flex items-center justify-center px-1.5 h-5 rounded bg-sky-500/20 border border-sky-400/30 text-[10px] font-mono-num font-bold text-sky-200 shrink-0">
+                    {(place.countryCode || '📍').toUpperCase()}
+                  </span>
                   <div className="min-w-0">
                     <div className="text-sm font-medium text-slate-100 truncate">{place.name}</div>
                     <div className="text-[11px] text-slate-400 truncate flex items-center gap-1">

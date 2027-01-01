@@ -18,6 +18,15 @@ const notificationLogSchema = new mongoose.Schema(
     badgeLabel: { type: String, default: 'OFFICIAL DISPATCH', maxlength: 40 },
     ctaLabel: { type: String, default: '', maxlength: 50 },
     ctaUrl: { type: String, default: '', maxlength: 300 },
+    buttons: {
+      type: [
+        {
+          label: { type: String, maxlength: 50 },
+          url: { type: String, maxlength: 300 },
+        },
+      ],
+      default: [],
+    },
     targetMode: {
       type: String,
       enum: ['single', 'multiple', 'all', 'verified'],

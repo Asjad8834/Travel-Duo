@@ -1,7 +1,31 @@
-import { Globe, Map as MapIcon, Music, Video, Sparkles, Sliders, SunMedium } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  Globe,
+  Map as MapIcon,
+  Music,
+  Video,
+  Sparkles,
+  Sliders,
+  SunMedium,
+  Info,
+  RotateCcw,
+  Play,
+  Square,
+  Upload,
+  Trash2,
+  Volume2,
+  Loader2,
+} from 'lucide-react';
 import { MAP_THEMES, LIGHTING_MOODS, CAMERA_MODES } from '../engine/mapStyles';
-import { AUDIO_TRACKS } from '../engine/audioSynth';
+import { AUDIO_TRACKS, travelAudio } from '../engine/audioSynth';
 import { useTripStore } from '../store/useTripStore';
+
+function formatAudioSec(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, '0')}`;
+}
 
 function ToggleRow({ label, hint, checked, onChange }) {
   return (
@@ -31,7 +55,78 @@ function ToggleRow({ label, hint, checked, onChange }) {
 
 export default function StyleCameraPanel({ mode = 'style' }) {
   const trip = useTripStore((s) => s.trip);
+  const isPlaying = useTripStore((s) => s.isPlaying);
+  const isRecording = useTripStore((s) => s.isRecording);
+  const customAudioMeta = useTripStore((s) => s.customAudioMeta);
   const updateTripField = useTripStore((s) => s.updateTripField);
+  const setCustomAudioMeta = useTripStore((s) => s.setCustomAudioMeta);
+  const showToast = useTripStore((s) => s.showToast);
+
+  const [previewTrackId, setPreviewTrackId] = useState(null);
+  const [loadingAudio, setLoadingAudio] = useState(false);
+  const audioInputRef = useRef(null);
+
+  // Stop audition preview automatically if map starts playing/recording or panel unmounts
+  useEffect(() => {
+    if ((isPlaying || isRecording) && previewTrackId) {
+      setPreviewTrackId(null);
+    }
+  }, [isPlaying, isRecording, previewTrackId]);
+
+  useEffect(() => {
+    return () => {
+      if (!useTripStore.getState().isPlaying && !useTripStore.getState().isRecording) {
+        travelAudio.stop();
+      }
+    };
+  }, []);
+
+  const togglePreviewTrack = (trackId) => {
+    if (isPlaying || isRecording) return;
+    if (previewTrackId === trackId) {
+      travelAudio.stop();
+      setPreviewTrackId(null);
+      return;
+    }
+    travelAudio.setVolume(trip.audioVolume ?? 0.8);
+    travelAudio.setCustomOffset(trip.customAudioStart || 0);
+    travelAudio.start(trackId);
+    setPreviewTrackId(trackId);
+  };
+
+  const handleUploadAudio = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 25 * 1024 * 1024) {
+      showToast('Please choose an audio file under 25 MB.', 'error');
+      return;
+    }
+    setLoadingAudio(true);
+    try {
+      const meta = await travelAudio.loadCustomFile(file);
+      setCustomAudioMeta(meta);
+      updateTripField('customAudioStart', 0);
+      updateTripField('audioTrack', 'custom');
+      showToast(`Loaded "${meta.name}" — will auto-mix into your Reel!`, 'success');
+    } catch {
+      showToast('Could not decode that audio file. Try MP3, WAV, or M4A.', 'error');
+    } finally {
+      setLoadingAudio(false);
+    }
+  };
+
+  const handleRemoveCustomAudio = () => {
+    if (previewTrackId === 'custom') {
+      travelAudio.stop();
+      setPreviewTrackId(null);
+    }
+    travelAudio.clearCustomTrack();
+    setCustomAudioMeta(null);
+    if (trip.audioTrack === 'custom') {
+      updateTripField('audioTrack', 'horizon');
+    }
+  };
 
   if (mode === 'style') {
     return (
@@ -225,6 +320,86 @@ export default function StyleCameraPanel({ mode = 'style' }) {
         </div>
       </div>
 
+      {/* Camera Zoom Level Card */}
+      <div className="rounded-2xl bg-white/[0.03] border border-white/[0.09] p-4 space-y-3.5">
+        <div className="flex items-center justify-between">
+          <h4 className="font-display font-bold text-sm text-white">Camera Zoom</h4>
+          {(Number(trip.zoomOffset) || 0) !== 0 && (
+            <button
+              type="button"
+              onClick={() => updateTripField('zoomOffset', 0)}
+              className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-[10px] font-mono-num text-slate-300 transition cursor-pointer"
+            >
+              <RotateCcw className="w-2.5 h-2.5" /> Auto
+            </button>
+          )}
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-mono-num uppercase tracking-[0.12em] text-slate-400">
+              Zoom Level
+            </span>
+            <span className="text-xs font-mono-num font-bold text-cyan-300">
+              {(Number(trip.zoomOffset) || 0) === 0
+                ? 'Auto'
+                : `${(Number(trip.zoomOffset) || 0) > 0 ? '+' : ''}${(Number(trip.zoomOffset) || 0).toFixed(2)}x`}
+            </span>
+          </div>
+
+          <input
+            type="range"
+            min={-3}
+            max={3}
+            step={0.25}
+            value={Number(trip.zoomOffset) || 0}
+            onChange={(e) => updateTripField('zoomOffset', parseFloat(e.target.value))}
+            className="director-slider"
+            aria-label="Zoom Level"
+          />
+
+          <div className="flex justify-between text-[10px] font-mono-num text-slate-500 pt-0.5">
+            <span>Wider</span>
+            <span>Auto</span>
+            <span>Closer</span>
+          </div>
+        </div>
+
+        <div className="rounded-xl bg-white/[0.02] border border-white/[0.07] px-3 py-2.5 flex items-start gap-2.5">
+          <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            Pulls the camera wider or closer during playback and recording. Leave at Auto for smart distance-based framing.
+          </p>
+        </div>
+
+        {/* Opt-in Dynamic Leg Zoom Toggle */}
+        <button
+          type="button"
+          onClick={() => updateTripField('dynamicZoom', !trip.dynamicZoom)}
+          className="w-full flex items-center justify-between gap-3 pt-1 text-left cursor-pointer group"
+        >
+          <div>
+            <div className="text-xs font-semibold text-white group-hover:text-indigo-200 transition">
+              Dynamic Leg Zoom
+            </div>
+            <div className="text-[10.5px] text-slate-400 leading-snug mt-0.5">
+              Zoom in at start → pull out mid-trip → zoom in at arrival for each leg
+            </div>
+          </div>
+          <div
+            className={`w-10 h-5.5 rounded-full p-0.5 transition-colors shrink-0 ${
+              trip.dynamicZoom ? 'bg-indigo-500 shadow-[0_0_12px_rgba(99,102,241,0.5)]' : 'bg-slate-700'
+            }`}
+          >
+            <div
+              className={`w-4.5 h-4.5 rounded-full bg-white shadow transition-transform ${
+                trip.dynamicZoom ? 'translate-x-[18px]' : 'translate-x-0'
+              }`}
+            />
+          </div>
+        </button>
+      </div>
+
       {/* Overlays & Reel Polish */}
       <div className="space-y-2">
         <div className="text-[11px] font-mono-num uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
@@ -280,35 +455,230 @@ export default function StyleCameraPanel({ mode = 'style' }) {
         </div>
       </div>
 
-      {/* Built-in Royalty-Free Soundtrack */}
-      <div className="space-y-2">
-        <div className="text-[11px] font-mono-num uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-          <Music className="w-3.5 h-3.5" /> Soundtrack (Auto-Mixed in Reel)
+      {/* Studio Soundtrack & Custom Song Mixer */}
+      <div className="space-y-3">
+        <div className="text-[11px] font-mono-num uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+          <Music className="w-3.5 h-3.5" /> Soundtrack Studio (Auto-Mixed in Reel)
         </div>
+
+        {/* Custom Song Uploader (MP3 / WAV / M4A) */}
+        <div className="rounded-2xl bg-white/[0.03] border border-white/[0.09] p-3.5 space-y-3">
+          <input
+            ref={audioInputRef}
+            type="file"
+            accept="audio/*"
+            onChange={handleUploadAudio}
+            className="hidden"
+          />
+
+          {customAudioMeta ? (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => updateTripField('audioTrack', 'custom')}
+                  className="flex items-center gap-2 min-w-0 text-left cursor-pointer"
+                >
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                      trip.audioTrack === 'custom'
+                        ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]'
+                        : 'bg-white/20'
+                    }`}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white truncate">{customAudioMeta.name}</div>
+                    <div className="text-[10px] font-mono-num text-emerald-300">
+                      Custom Song · {formatAudioSec(customAudioMeta.duration)}
+                    </div>
+                  </div>
+                </button>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateTripField('audioTrack', 'custom');
+                      togglePreviewTrack('custom');
+                    }}
+                    className={`w-7 h-7 rounded-lg flex items-center justify-center transition cursor-pointer ${
+                      previewTrackId === 'custom'
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'bg-white/[0.07] hover:bg-white/[0.14] text-slate-200'
+                    }`}
+                    title={previewTrackId === 'custom' ? 'Stop preview' : 'Preview song'}
+                  >
+                    {previewTrackId === 'custom' ? (
+                      <Square className="w-3 h-3 fill-current" />
+                    ) : (
+                      <Play className="w-3 h-3 fill-current ml-0.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => audioInputRef.current?.click()}
+                    className="w-7 h-7 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-slate-300 flex items-center justify-center transition cursor-pointer"
+                    title="Replace song"
+                  >
+                    <Upload className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRemoveCustomAudio}
+                    className="w-7 h-7 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 flex items-center justify-center transition cursor-pointer"
+                    title="Remove custom song"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Start-Time Trimmer for Custom Song (drop right into the beat/chorus!) */}
+              {customAudioMeta.duration > 3 && (
+                <div className="space-y-1.5 pt-1 border-t border-white/[0.07]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-mono-num uppercase tracking-wider text-slate-400">
+                      Start From (Drop / Chorus)
+                    </span>
+                    <span className="text-[11px] font-mono-num font-bold text-cyan-300">
+                      {formatAudioSec(trip.customAudioStart || 0)} / {formatAudioSec(customAudioMeta.duration)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={Math.max(0, Math.floor(customAudioMeta.duration - 2))}
+                    step={1}
+                    value={Math.min(Math.floor(customAudioMeta.duration - 2), Number(trip.customAudioStart) || 0)}
+                    onChange={(e) => {
+                      const sec = Number(e.target.value);
+                      updateTripField('customAudioStart', sec);
+                      travelAudio.setCustomOffset(sec);
+                      if (previewTrackId === 'custom') {
+                        travelAudio.start('custom');
+                      }
+                    }}
+                    className="director-slider"
+                    aria-label="Song start offset"
+                  />
+                </div>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={loadingAudio}
+              onClick={() => audioInputRef.current?.click()}
+              className="w-full py-2.5 px-3 rounded-xl border border-dashed border-amber-400/35 bg-amber-500/[0.06] hover:bg-amber-500/[0.12] text-left transition flex items-center gap-2.5 cursor-pointer disabled:opacity-60"
+            >
+              <div className="w-8 h-8 rounded-lg bg-amber-500/20 text-amber-300 flex items-center justify-center shrink-0">
+                {loadingAudio ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-amber-100">
+                  {loadingAudio ? 'Decoding Audio...' : 'Upload Your Own Song'}
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  MP3, WAV or M4A · Pick start time · Auto-mixed into MP4
+                </div>
+              </div>
+            </button>
+          )}
+
+          {/* Music Volume Slider */}
+          {(trip.audioTrack || 'horizon') !== 'none' && (
+            <div className="space-y-1.5 pt-2 border-t border-white/[0.07]">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-mono-num uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                  <Volume2 className="w-3 h-3 text-cyan-400" /> Music Volume
+                </span>
+                <span className="text-[11px] font-mono-num font-bold text-cyan-300">
+                  {Math.round((trip.audioVolume ?? 0.8) * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0.1}
+                max={1}
+                step={0.05}
+                value={trip.audioVolume ?? 0.8}
+                onChange={(e) => {
+                  const v = parseFloat(e.target.value);
+                  updateTripField('audioVolume', v);
+                  travelAudio.setVolume(v);
+                }}
+                className="director-slider"
+                aria-label="Music volume"
+              />
+            </div>
+          )}
+        </div>
+
+        {/* 6 Built-in Studio Tracks + Silent */}
         <div className="space-y-1.5">
           {AUDIO_TRACKS.map((track) => {
             const active = (trip.audioTrack || 'horizon') === track.id;
+            const isPreviewing = previewTrackId === track.id;
             return (
-              <button
+              <div
                 key={track.id}
-                type="button"
                 onClick={() => updateTripField('audioTrack', track.id)}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl border text-left transition cursor-pointer ${
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    updateTripField('audioTrack', track.id);
+                  }
+                }}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-left transition cursor-pointer ${
                   active
-                    ? 'bg-amber-500/15 border-amber-400/70 text-amber-100'
+                    ? 'bg-amber-500/15 border-amber-400/70 text-amber-100 shadow-[0_0_16px_rgba(245,158,11,0.1)]'
                     : 'bg-white/[0.03] border-white/[0.06] text-slate-300 hover:bg-white/[0.06]'
                 }`}
               >
-                <div>
-                  <div className="text-xs font-semibold">{track.name}</div>
-                  <div className="text-[10px] text-slate-400">{track.desc}</div>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold flex items-center gap-1.5 flex-wrap">
+                    <span>{track.name}</span>
+                    {track.bpm && (
+                      <span className="px-1.5 py-0.5 rounded bg-white/[0.07] text-[9px] font-mono-num text-cyan-300">
+                        {track.genre} · {track.bpm}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5 leading-snug">{track.desc}</div>
                 </div>
-                <span
-                  className={`w-2.5 h-2.5 rounded-full ${
-                    active ? 'bg-amber-400 shadow-[0_0_8px_#f59e0b]' : 'bg-white/15'
-                  }`}
-                />
-              </button>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {track.id !== 'none' && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        updateTripField('audioTrack', track.id);
+                        togglePreviewTrack(track.id);
+                      }}
+                      className={`w-7 h-7 rounded-lg flex items-center justify-center transition cursor-pointer ${
+                        isPreviewing
+                          ? 'bg-amber-400 text-slate-950 shadow-[0_0_10px_rgba(245,158,11,0.6)]'
+                          : 'bg-white/[0.07] hover:bg-white/[0.15] text-slate-200'
+                      }`}
+                      title={isPreviewing ? 'Stop preview' : `Preview ${track.name}`}
+                    >
+                      {isPreviewing ? (
+                        <Square className="w-3 h-3 fill-current" />
+                      ) : (
+                        <Play className="w-3 h-3 fill-current ml-0.5" />
+                      )}
+                    </button>
+                  )}
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full ${
+                      active ? 'bg-amber-400 shadow-[0_0_8px_#f59e0b]' : 'bg-white/15'
+                    }`}
+                  />
+                </div>
+              </div>
             );
           })}
         </div>

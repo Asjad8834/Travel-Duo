@@ -29,7 +29,7 @@ export default function ExportModal() {
         <div className="flex items-center justify-between mb-2">
           <div className="flex items-center gap-2 text-xs font-semibold text-white">
             <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" />
-            Capturing HD Reel...
+            Capturing {trip.exportQuality === '720p' ? '720p HD' : '1080p Full HD'}...
           </div>
           <span className="text-xs font-mono-num text-amber-300 font-bold">{pct}%</span>
         </div>

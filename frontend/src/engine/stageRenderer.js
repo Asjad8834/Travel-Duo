@@ -3,6 +3,86 @@ import { MAP_THEMES } from './mapStyles';
 import { easeOutQuint } from './geoEngine';
 
 const imageCache = new Map();
+let cachedCloudSprites = null;
+
+/**
+ * Generates 4 organic, fluffy multi-puff cloud textures ONCE onto tiny offscreen canvases.
+ * Drawing clouds at 60fps then becomes pure GPU drawImage() blits with near-zero CPU cost!
+ */
+function getCloudSprites() {
+  if (cachedCloudSprites) return cachedCloudSprites;
+  if (typeof document === 'undefined') return [];
+
+  const variants = [
+    // Classic fluffy cumulus cluster
+    [
+      { x: 90, y: 74, r: 44, a: 0.72 },
+      { x: 132, y: 60, r: 52, a: 0.85 },
+      { x: 174, y: 72, r: 42, a: 0.75 },
+      { x: 112, y: 84, r: 38, a: 0.65 },
+      { x: 152, y: 84, r: 38, a: 0.68 },
+      { x: 64, y: 84, r: 30, a: 0.55 },
+      { x: 200, y: 84, r: 28, a: 0.5 },
+    ],
+    // Wide high-altitude cirrus wisp
+    [
+      { x: 66, y: 74, r: 36, a: 0.55 },
+      { x: 112, y: 66, r: 46, a: 0.72 },
+      { x: 162, y: 68, r: 44, a: 0.7 },
+      { x: 208, y: 76, r: 34, a: 0.52 },
+      { x: 138, y: 78, r: 40, a: 0.6 },
+    ],
+    // Compact puffy cumulus
+    [
+      { x: 102, y: 76, r: 38, a: 0.72 },
+      { x: 136, y: 58, r: 46, a: 0.86 },
+      { x: 168, y: 76, r: 36, a: 0.7 },
+      { x: 134, y: 84, r: 36, a: 0.64 },
+    ],
+    // Soft twin cloud bank
+    [
+      { x: 78, y: 72, r: 38, a: 0.68 },
+      { x: 114, y: 64, r: 44, a: 0.78 },
+      { x: 168, y: 74, r: 40, a: 0.72 },
+      { x: 198, y: 82, r: 30, a: 0.55 },
+      { x: 140, y: 80, r: 34, a: 0.52 },
+    ],
+  ];
+
+  cachedCloudSprites = variants.map((puffs) => {
+    const c = document.createElement('canvas');
+    c.width = 260;
+    c.height = 130;
+    const g = c.getContext('2d');
+
+    // Subtle cool underside shadow puffs for realistic volumetric depth
+    puffs.forEach((p) => {
+      const sg = g.createRadialGradient(p.x, p.y + 8, 2, p.x, p.y + 8, p.r * 1.05);
+      sg.addColorStop(0, `rgba(148, 163, 184, ${p.a * 0.28})`);
+      sg.addColorStop(1, 'rgba(148, 163, 184, 0)');
+      g.fillStyle = sg;
+      g.beginPath();
+      g.arc(p.x, p.y + 8, p.r * 1.05, 0, Math.PI * 2);
+      g.fill();
+    });
+
+    // Soft sunlit ivory-white cloud puffs
+    puffs.forEach((p) => {
+      const grad = g.createRadialGradient(p.x - p.r * 0.15, p.y - p.r * 0.2, 2, p.x, p.y, p.r);
+      grad.addColorStop(0, `rgba(255, 255, 255, ${p.a})`);
+      grad.addColorStop(0.5, `rgba(241, 245, 249, ${p.a * 0.58})`);
+      grad.addColorStop(1, 'rgba(241, 245, 249, 0)');
+      g.fillStyle = grad;
+      g.beginPath();
+      g.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      g.fill();
+    });
+
+    return c;
+  });
+
+  return cachedCloudSprites;
+}
 
 export function preloadImage(url) {
   if (!url) return null;
@@ -147,26 +227,42 @@ export function renderStageOverlay({
     ctx.restore();
   }
 
+  // Soft volumetric parallax clouds drifting cleanly beneath flights & scenic views (pre-baked GPU sprites!)
   const isFlyingNow = frame?.activeLeg?.mode === 'flight' && frame?.phase === 'travel';
-  if (trip.showClouds !== false && (isFlyingNow || theme.id === 'alpine' || theme.id === 'satellite')) {
-    ctx.save();
-    const cloudAlpha = isFlyingNow ? 0.14 : 0.08;
-    for (let i = 0; i < 5; i++) {
-      const speed = 10 + (i % 3) * 6;
-      const cx = (((i * 213 + timeSec * speed) % (width + 260)) - 130);
-      const cy = height * (0.18 + i * 0.16);
-      const rx = (85 + (i % 3) * 35) * uiScale;
-      const ry = (26 + (i % 2) * 14) * uiScale;
-      const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, rx);
-      grad.addColorStop(0, `rgba(255, 255, 255, ${cloudAlpha})`);
-      grad.addColorStop(0.55, `rgba(226, 232, 240, ${cloudAlpha * 0.45})`);
-      grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-      ctx.fill();
+  const showCloudLayer = trip.showClouds !== false;
+  if (showCloudLayer) {
+    const sprites = getCloudSprites();
+    if (sprites.length) {
+      // Gently swell cloud presence as the plane climbs to cruise altitude, subtle ambient wisps otherwise
+      const flightBoost = isFlyingNow ? 0.12 + (frame?.altitude || 0) * 0.26 : 0;
+      const baseAlpha = theme.isDark ? 0.15 : 0.22;
+      const layerAlpha = Math.min(0.42, baseAlpha + flightBoost);
+
+      ctx.save();
+      const cloudDefs = [
+        // Back slow high-altitude wisps
+        { sprite: 1, yFrac: 0.16, scale: 1.05, speed: 7, offset: 40, alphaMul: 0.72 },
+        { sprite: 3, yFrac: 0.34, scale: 0.9, speed: 9, offset: 290, alphaMul: 0.68 },
+        { sprite: 1, yFrac: 0.66, scale: 1.15, speed: 6, offset: 150, alphaMul: 0.65 },
+        { sprite: 2, yFrac: 0.82, scale: 0.85, speed: 8, offset: 420, alphaMul: 0.6 },
+        // Foreground fluffy cumulus drifting faster underneath the jet
+        { sprite: 0, yFrac: 0.25, scale: 1.15, speed: 15, offset: 190, alphaMul: 0.95 },
+        { sprite: 2, yFrac: 0.51, scale: 1.0, speed: 18, offset: 50, alphaMul: 0.9 },
+        { sprite: 0, yFrac: 0.74, scale: 1.25, speed: 14, offset: 360, alphaMul: 0.88 },
+      ];
+
+      cloudDefs.forEach((cd) => {
+        const spr = sprites[cd.sprite % sprites.length];
+        const drawW = 240 * cd.scale * uiScale;
+        const drawH = 120 * cd.scale * uiScale;
+        const span = width + drawW + 80;
+        const x = ((cd.offset + timeSec * cd.speed) % span) - drawW;
+        const y = height * cd.yFrac - drawH * 0.5;
+        ctx.globalAlpha = layerAlpha * cd.alphaMul;
+        ctx.drawImage(spr, x, y, drawW, drawH);
+      });
+      ctx.restore();
     }
-    ctx.restore();
   }
 
   // 0. Draw Upcoming Route Preview + Vivid Glowing Traveled Trail (with 3D Sky Flight Arcs!)
@@ -219,15 +315,15 @@ export function renderStageOverlay({
       ctx.setLineDash([10 * uiScale, 7 * uiScale]);
     }
 
-    // Pass 1: Outer neon halo
+    // Pass 1: Ultra-fast GPU-friendly outer neon halo (replaces expensive CPU shadowBlur!)
     if (trailStyle === 'neon') {
       ctx.strokeStyle = color;
-      ctx.globalAlpha = 0.28;
-      ctx.lineWidth = 12 * uiScale;
+      ctx.globalAlpha = 0.16;
+      ctx.lineWidth = 14 * uiScale;
       if (tracePolyline(leg.coords, { liftPx, fullLength: fullLen })) ctx.stroke();
 
-      ctx.globalAlpha = 0.45;
-      ctx.lineWidth = 7.5 * uiScale;
+      ctx.globalAlpha = 0.34;
+      ctx.lineWidth = 8.2 * uiScale;
       if (tracePolyline(leg.coords, { liftPx, fullLength: fullLen })) ctx.stroke();
     }
 
@@ -235,15 +331,12 @@ export function renderStageOverlay({
     ctx.strokeStyle = color;
     ctx.globalAlpha = 0.98;
     ctx.lineWidth = (trailStyle === 'neon' ? 4.4 : 4.0) * uiScale;
-    ctx.shadowColor = color;
-    ctx.shadowBlur = (trailStyle === 'neon' ? 14 : 6) * uiScale;
     if (tracePolyline(leg.coords, { liftPx, fullLength: fullLen })) ctx.stroke();
 
     // Pass 3: Luminous white inner filament for crisp high-contrast visibility over any map
     if (trailStyle !== 'dashed') {
-      ctx.shadowBlur = 0;
       ctx.strokeStyle = '#ffffff';
-      ctx.globalAlpha = trailStyle === 'neon' ? 0.78 : 0.4;
+      ctx.globalAlpha = trailStyle === 'neon' ? 0.8 : 0.4;
       ctx.lineWidth = 1.45 * uiScale;
       if (tracePolyline(leg.coords, { liftPx, fullLength: fullLen })) ctx.stroke();
     }
@@ -299,13 +392,15 @@ export function renderStageOverlay({
       const pillX = pt.x - pillW / 2;
       const pillY = pt.y - pillH - 13 * uiScale;
 
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
-      ctx.shadowBlur = 12;
+      // Soft elevation drop shadow via fast offset fill (avoids expensive per-frame shadowBlur!)
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+      roundRectPath(ctx, pillX, pillY + 2 * uiScale, pillW, pillH, 999);
+      ctx.fill();
+
       ctx.fillStyle = isCurrent ? 'rgba(245, 158, 11, 0.94)' : theme.hudBg;
       roundRectPath(ctx, pillX, pillY, pillW, pillH, 999);
       ctx.fill();
 
-      ctx.shadowBlur = 0;
       ctx.strokeStyle = isCurrent ? '#fef3c7' : theme.hudBorder;
       ctx.lineWidth = 1;
       ctx.stroke();
@@ -374,12 +469,12 @@ export function renderStageOverlay({
         const px = Math.min(width - pw - 12, Math.max(12, posPx.x + 24 * uiScale));
         const py = Math.min(height - ph - 12, Math.max(12, posPx.y - ph / 2));
 
-        ctx.shadowColor = 'rgba(0,0,0,0.45)';
-        ctx.shadowBlur = 10;
+        ctx.fillStyle = 'rgba(0,0,0,0.35)';
+        roundRectPath(ctx, px, py + 2 * uiScale, pw, ph, 8 * uiScale);
+        ctx.fill();
         ctx.fillStyle = 'rgba(7, 11, 22, 0.88)';
         roundRectPath(ctx, px, py, pw, ph, 8 * uiScale);
         ctx.fill();
-        ctx.shadowBlur = 0;
         ctx.strokeStyle = `${color}aa`;
         ctx.lineWidth = 1.25;
         ctx.stroke();
@@ -406,12 +501,12 @@ export function renderStageOverlay({
     const cardH = Math.round(66 * uiScale);
 
     ctx.save();
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
-    ctx.shadowBlur = 18;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+    roundRectPath(ctx, pad, pad + 3 * uiScale, cardW, cardH, 16 * uiScale);
+    ctx.fill();
     ctx.fillStyle = theme.hudBg;
     roundRectPath(ctx, pad, pad, cardW, cardH, 16 * uiScale);
     ctx.fill();
-    ctx.shadowBlur = 0;
     ctx.strokeStyle = theme.hudBorder;
     ctx.lineWidth = 1;
     ctx.stroke();

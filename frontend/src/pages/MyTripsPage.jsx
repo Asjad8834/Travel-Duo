@@ -45,7 +45,8 @@ export default function MyTripsPage() {
     }
   };
 
-  const handleDelete = async (id) => {
+  const handleDelete = async (id, title) => {
+    if (!window.confirm(`Delete "${title || 'this trip'}" permanently?`)) return;
     try {
       await tripApi.remove(id);
       setTrips((prev) => prev.filter((t) => t._id !== id));
@@ -68,7 +69,12 @@ export default function MyTripsPage() {
           </p>
           <button
             type="button"
-            onClick={openAuthModal}
+            onClick={() =>
+              openAuthModal({
+                mode: 'login',
+                reason: 'Sign in to access your cloud-saved journeys.',
+              })
+            }
             className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 font-bold text-sm hover:brightness-110 transition cursor-pointer"
           >
             Sign In / Create Account
@@ -130,7 +136,7 @@ export default function MyTripsPage() {
                     </span>
                   </div>
                   <p className="text-xs text-slate-400 mt-1">
-                    {(t.stops || []).map((s) => `${s.flag || ''} ${s.name}`).join(' → ')}
+                    {(t.stops || []).map((s) => s.name).join(' → ')}
                   </p>
                 </div>
 
@@ -158,7 +164,7 @@ export default function MyTripsPage() {
                     )}
                     <button
                       type="button"
-                      onClick={() => handleDelete(t._id)}
+                      onClick={() => handleDelete(t._id, t.title)}
                       className="p-1.5 rounded-lg bg-white/[0.06] text-slate-400 hover:text-rose-400 hover:bg-rose-500/15 cursor-pointer"
                       title="Delete trip"
                     >

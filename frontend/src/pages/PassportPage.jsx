@@ -548,6 +548,7 @@ export default function PassportPage() {
                             <img
                               src={stamp.imageUrl}
                               alt={stamp.label}
+                              crossOrigin="anonymous"
                               className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
                               loading="lazy"
                             />

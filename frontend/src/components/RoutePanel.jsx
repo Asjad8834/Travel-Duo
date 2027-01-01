@@ -285,7 +285,7 @@ export default function RoutePanel() {
       </div>
 
       {/* Scrollable Day-by-Day Cards */}
-      <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+      <div className="flex-1 overflow-y-auto p-3.5 pb-48 space-y-4">
         {dayGroups.map(({ dayNum, entries, anchorStop, dayKm }) => (
           <div
             key={dayNum}
