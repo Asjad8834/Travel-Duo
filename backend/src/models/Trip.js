@@ -117,7 +117,7 @@ const tripSchema = new mongoose.Schema(
       default: 'neon',
     },
     showHud: { type: Boolean, default: true },
-    showOutro: { type: Boolean, default: true },
+    showOutro: { type: Boolean, default: false },
     showPhotos: { type: Boolean, default: true },
     showDistancePill: { type: Boolean, default: true },
     unit: {

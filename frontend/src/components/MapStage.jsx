@@ -1,12 +1,139 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
-import { MAP_THEMES, ASPECT_RATIOS } from '../engine/mapStyles';
+import { MAP_THEMES, LIGHTING_MOODS, ASPECT_RATIOS } from '../engine/mapStyles';
 import { buildTimeline, sampleTimeline, getTripBounds } from '../engine/geoEngine';
 import { renderStageOverlay, preloadImage } from '../engine/stageRenderer';
 import { preloadRouteTiles, computeTargetZoomForDistance } from '../engine/tilePreloader';
 import { reelRecorder } from '../engine/reelRecorder';
 import { travelAudio } from '../engine/audioSynth';
 import { useTripStore } from '../store/useTripStore';
+
+let cachedCountriesPromise = null;
+function loadCountriesGeoJSON() {
+  if (!cachedCountriesPromise) {
+    cachedCountriesPromise = fetch('/data/countries.geojson')
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+  }
+  return cachedCountriesPromise;
+}
+
+function getVisitedCountryCodes(stops, frame) {
+  if (!stops?.length) return [];
+  const limit = frame && frame.phase !== 'outro' ? (frame.reachedStopIndex ?? 0) + 1 : stops.length;
+  return [...new Set(stops.slice(0, limit).map((s) => (s.countryCode || '').toUpperCase()).filter(Boolean))];
+}
+
+async function setupCinemaMapLayers(map, trip) {
+  const theme = MAP_THEMES[trip.theme] || MAP_THEMES.midnight;
+
+  // 1. Directional 3D Lighting (Golden Hour / Daylight / Midnight Neon)
+  const mood = LIGHTING_MOODS.find((m) => m.id === trip.lightingMood) || LIGHTING_MOODS[0];
+  try {
+    map.setLight(mood.light);
+  } catch {
+    // ignore if unsupported
+  }
+
+  // 2. Real 3D Extruded City Buildings on OpenFreeMap vector styles
+  const layers = map.getStyle()?.layers || [];
+  const firstSymbolId = layers.find((l) => l.type === 'symbol' && l.layout?.['text-field'])?.id;
+
+  if (theme.isVector && map.getSource('openmaptiles')) {
+    const existing3d = layers.find((l) => l.type === 'fill-extrusion');
+    if (existing3d) {
+      map.setLayoutProperty(
+        existing3d.id,
+        'visibility',
+        trip.show3dBuildings !== false ? 'visible' : 'none'
+      );
+    } else if (!map.getLayer('td-3d-buildings')) {
+      try {
+        map.addLayer(
+          {
+            id: 'td-3d-buildings',
+            type: 'fill-extrusion',
+            source: 'openmaptiles',
+            'source-layer': 'building',
+            minzoom: 12.5,
+            layout: {
+              visibility: trip.show3dBuildings !== false ? 'visible' : 'none',
+            },
+            paint: {
+              'fill-extrusion-color': [
+                'interpolate',
+                ['linear'],
+                ['coalesce', ['get', 'render_height'], 12],
+                0,
+                theme.buildingColor || '#1e3a5f',
+                60,
+                theme.isDark ? '#2e4e7a' : '#e2e8f0',
+                160,
+                theme.isDark ? '#f59e0b' : '#f8fafc',
+              ],
+              'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 12],
+              'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+              'fill-extrusion-opacity': 0.82,
+            },
+          },
+          firstSymbolId
+        );
+      } catch {
+        // ignore if source-layer absent
+      }
+    }
+  }
+
+  // 3. Live Country Spotlight Glow Layer
+  const countries = await loadCountriesGeoJSON();
+  if (countries && map.getStyle()) {
+    try {
+      if (!map.getSource('td-countries')) {
+        map.addSource('td-countries', { type: 'geojson', data: countries });
+      }
+      const codes = getVisitedCountryCodes(trip.stops, null);
+      const vis = trip.showCountrySpotlight !== false ? 'visible' : 'none';
+      const filter = ['in', ['get', 'code'], ['literal', codes]];
+
+      if (!map.getLayer('td-country-glow-fill')) {
+        map.addLayer(
+          {
+            id: 'td-country-glow-fill',
+            type: 'fill',
+            source: 'td-countries',
+            filter,
+            layout: { visibility: vis },
+            paint: {
+              'fill-color': theme.countryFill || '#f59e0b',
+              'fill-opacity': theme.isDark ? 0.16 : 0.13,
+            },
+          },
+          firstSymbolId
+        );
+      }
+      if (!map.getLayer('td-country-glow-border')) {
+        map.addLayer(
+          {
+            id: 'td-country-glow-border',
+            type: 'line',
+            source: 'td-countries',
+            filter,
+            layout: { visibility: vis },
+            paint: {
+              'line-color': theme.countryBorder || '#fbbf24',
+              'line-width': 2.0,
+              'line-opacity': 0.78,
+              'line-blur': 1.2,
+            },
+          },
+          firstSymbolId
+        );
+      }
+    } catch {
+      // ignore if style switched mid-load
+    }
+  }
+}
 
 export default function MapStage({ readOnly = false }) {
   const trip = useTripStore((s) => s.trip);
@@ -37,12 +164,13 @@ export default function MapStage({ readOnly = false }) {
   const smoothBearingRef = useRef(0);
   const smoothPitchRef = useRef(42);
   const lastOutroFitRef = useRef(false);
+  const lastCountryKeyRef = useRef('');
   const [stageSize, setStageSize] = useState({ width: 420, height: 740 });
   const [mapReady, setMapReady] = useState(false);
   const [tileWarmState, setTileWarmState] = useState({ warming: false, progress: 1 });
 
   const timeline = useMemo(
-    () => buildTimeline(trip.stops, trip.legs, { showOutro: trip.showOutro !== false }),
+    () => buildTimeline(trip.stops, trip.legs, { showOutro: Boolean(trip.showOutro) }),
     [trip.stops, trip.legs, trip.showOutro]
   );
   const timelineRef = useRef(timeline);
@@ -103,12 +231,16 @@ export default function MapStage({ readOnly = false }) {
       zoom: 5.2,
       pitch: 42,
       bearing: 0,
-      antialias: true,
       fadeDuration: 0,
       maxTileCacheSize: 450,
       maxTileCacheZoomLevels: 12,
       refreshExpiredTiles: false,
-      preserveDrawingBuffer: true, // Essential for clean HD video recording!
+      // MapLibre GL JS v5 requires canvasContextAttributes for preserveDrawingBuffer!
+      canvasContextAttributes: {
+        antialias: true,
+        preserveDrawingBuffer: true,
+        powerPreference: 'high-performance',
+      },
       attributionControl: { compact: true },
     });
 
@@ -121,7 +253,8 @@ export default function MapStage({ readOnly = false }) {
       } catch {
         // Fallback silently on older WebGL drivers
       }
-      const curTheme = MAP_THEMES[useTripStore.getState().trip.theme] || MAP_THEMES.midnight;
+      const curStateTrip = useTripStore.getState().trip;
+      const curTheme = MAP_THEMES[curStateTrip.theme] || MAP_THEMES.midnight;
       if (curTheme.sky) {
         try {
           map.setSky(curTheme.sky);
@@ -129,6 +262,8 @@ export default function MapStage({ readOnly = false }) {
           // ignore if sky unsupported
         }
       }
+      lastCountryKeyRef.current = '';
+      setupCinemaMapLayers(map, curStateTrip);
       setMapReady(true);
 
       // Fit full journey cleanly on load
@@ -154,6 +289,7 @@ export default function MapStage({ readOnly = false }) {
       ctx.save();
       ctx.scale(dpr, dpr);
       const state = useTripStore.getState();
+      const nowSec = performance.now() / 1000;
       renderStageOverlay({
         ctx,
         map,
@@ -162,10 +298,28 @@ export default function MapStage({ readOnly = false }) {
         trip: state.trip,
         frame: frameRef.current,
         timeline: timelineRef.current,
-        timeSec: performance.now() / 1000,
+        timeSec: nowSec,
         showSafeZones: state.trip.showSafeZones && !state.isRecording,
       });
       ctx.restore();
+
+      // Capture synchronized MapLibre WebGL frame + overlay right after MapLibre finishes painting!
+      if (reelRecorder.isRecording) {
+        reelRecorder.captureFrame(map.getCanvas(), (recCtx, recW, recH) => {
+          renderStageOverlay({
+            ctx: recCtx,
+            map,
+            width: recW,
+            height: recH,
+            trip: state.trip,
+            frame: frameRef.current,
+            timeline: timelineRef.current,
+            timeSec: nowSec,
+            showSafeZones: false,
+            clear: false,
+          });
+        });
+      }
     });
 
     return () => {
@@ -206,15 +360,60 @@ export default function MapStage({ readOnly = false }) {
     }
   }, [trip.projection, mapReady]);
 
-  // Repaint overlay whenever stops, legs, trail style, or HUD toggles change
+  // Sync 3D Buildings, Country Spotlight, Lighting Mood, and Overlay toggles cleanly
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleReadyRef.current) return;
     if (!isPlaying && currentTime === 0) {
       frameRef.current = null;
     }
+
+    // Update 3D Lighting
+    const mood = LIGHTING_MOODS.find((m) => m.id === trip.lightingMood) || LIGHTING_MOODS[0];
+    try {
+      map.setLight(mood.light);
+    } catch {
+      // ignore
+    }
+
+    // Update 3D Buildings visibility
+    const layers = map.getStyle()?.layers || [];
+    const bld = layers.find((l) => l.type === 'fill-extrusion');
+    if (bld) {
+      map.setLayoutProperty(bld.id, 'visibility', trip.show3dBuildings !== false ? 'visible' : 'none');
+    }
+
+    // Update Country Spotlight visibility & highlighted countries
+    const vis = trip.showCountrySpotlight !== false ? 'visible' : 'none';
+    const codes = getVisitedCountryCodes(trip.stops, frameRef.current);
+    const filter = ['in', ['get', 'code'], ['literal', codes]];
+    if (map.getLayer('td-country-glow-fill')) {
+      map.setLayoutProperty('td-country-glow-fill', 'visibility', vis);
+      map.setFilter('td-country-glow-fill', filter);
+    }
+    if (map.getLayer('td-country-glow-border')) {
+      map.setLayoutProperty('td-country-glow-border', 'visibility', vis);
+      map.setFilter('td-country-glow-border', filter);
+    }
+    lastCountryKeyRef.current = codes.join(',');
+
     map.triggerRepaint();
-  }, [timeline, trip.trailStyle, trip.showHud, trip.showDistancePill, trip.showSafeZones, trip.unit, mapReady, isPlaying, currentTime]);
+  }, [
+    timeline,
+    trip.trailStyle,
+    trip.lightingMood,
+    trip.show3dBuildings,
+    trip.showCountrySpotlight,
+    trip.showSkyArcs,
+    trip.showClouds,
+    trip.showHud,
+    trip.showDistancePill,
+    trip.showSafeZones,
+    trip.unit,
+    mapReady,
+    isPlaying,
+    currentTime,
+  ]);
 
   // Click-to-Add-Stop listener on Map
   useEffect(() => {
@@ -349,6 +548,20 @@ export default function MapStage({ readOnly = false }) {
     const frame = sampleTimeline(timeline, trip.stops, t);
     frameRef.current = frame;
 
+    // Live Country Spotlight: illuminate each new country the moment the traveler enters it!
+    if (trip.showCountrySpotlight !== false && map.getLayer('td-country-glow-fill')) {
+      const codes = getVisitedCountryCodes(trip.stops, frame);
+      const key = codes.join(',');
+      if (key !== lastCountryKeyRef.current) {
+        lastCountryKeyRef.current = key;
+        const filter = ['in', ['get', 'code'], ['literal', codes]];
+        map.setFilter('td-country-glow-fill', filter);
+        if (map.getLayer('td-country-glow-border')) {
+          map.setFilter('td-country-glow-border', filter);
+        }
+      }
+    }
+
     if (updateCamera && frame) {
       const mode = trip.cameraMode || 'swoop';
 
@@ -374,9 +587,6 @@ export default function MapStage({ readOnly = false }) {
           const targetPos = frame.position;
           const legDist = Math.max(2, frame.activeLeg?.distanceKm || 250);
 
-          // Continuous logarithmic distance-to-zoom curve:
-          // Shorter distance -> closely zoomed in (~10-12.2)
-          // Longer flights -> moderately zoomed out (~4.5-6.5), keeping coastlines & terrain crisp and close
           const baseZoom = computeTargetZoomForDistance(legDist, trip.aspectRatio);
 
           let targetZoom = baseZoom;
@@ -384,7 +594,6 @@ export default function MapStage({ readOnly = false }) {
           let targetBearing = smoothBearingRef.current;
 
           if (mode === 'swoop') {
-            // Subtle cinematic pullback mid-flight (capped gently so it never zooms out to space)
             const maxPullback = Math.min(0.55, Math.max(0.2, Math.log10(legDist) * 0.14));
             const swoopDelta =
               frame.phase === 'travel'
@@ -466,26 +675,7 @@ export default function MapStage({ readOnly = false }) {
       const nextT = currentTimeRef.current + dt * speed;
       currentTimeRef.current = Math.min(timeline.totalDuration, nextT);
 
-      const frame = applyFrame(currentTimeRef.current, { updateCamera: true });
-
-      // Feed composite canvas frame if recording!
-      if (reelRecorder.isRecording && mapRef.current) {
-        const mapCanvas = mapRef.current.getCanvas();
-        const curTrip = useTripStore.getState().trip;
-        reelRecorder.captureFrame(mapCanvas, (ctx, w, h) => {
-          renderStageOverlay({
-            ctx,
-            map: mapRef.current,
-            width: w,
-            height: h,
-            trip: curTrip,
-            frame,
-            timeline,
-            timeSec: now / 1000,
-            showSafeZones: false,
-          });
-        });
-      }
+      applyFrame(currentTimeRef.current, { updateCamera: true });
 
       // Throttle Zustand timeline state updates to ~20fps so React sliders stay buttery
       if (now - lastStoreSync > 50) {

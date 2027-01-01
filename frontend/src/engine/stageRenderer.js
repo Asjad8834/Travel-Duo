@@ -54,8 +54,11 @@ export function renderStageOverlay({
   timeline,
   timeSec = 0,
   showSafeZones = false,
+  clear = true,
 }) {
-  ctx.clearRect(0, 0, width, height);
+  if (clear) {
+    ctx.clearRect(0, 0, width, height);
+  }
   if (!map || !trip) return;
 
   const theme = MAP_THEMES[trip.theme] || MAP_THEMES.midnight;
@@ -91,22 +94,29 @@ export function renderStageOverlay({
     }
   };
 
-  // Helper: trace a geographic polyline onto the 2D canvas with globe-wrap protection
+  // Helper: trace a geographic polyline onto the 2D canvas with globe-wrap protection & optional 3D sky elevation
   const maxJump = Math.max(width, height) * 0.72;
-  const tracePolyline = (coords) => {
+  const getFlightLiftPx = (distKm) => Math.min(72, Math.max(26, 22 + (distKm || 400) * 0.015)) * uiScale;
+
+  const tracePolyline = (coords, { liftPx = 0, fullLength = 0 } = {}) => {
     if (!coords || coords.length < 2) return false;
     ctx.beginPath();
     let hasSegment = false;
     let prevCoord = null;
     let prevPt = null;
+    const denom = Math.max(1, (fullLength || coords.length) - 1);
     for (let i = 0; i < coords.length; i++) {
       const c = coords[i];
-      const pt = project(c);
-      if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+      const basePt = project(c);
+      if (!basePt || !Number.isFinite(basePt.x) || !Number.isFinite(basePt.y)) {
         prevPt = null;
         prevCoord = null;
         continue;
       }
+      const frac = Math.min(1, i / denom);
+      const lift = liftPx > 0 ? liftPx * Math.sin(Math.PI * frac) : 0;
+      const pt = { x: basePt.x, y: basePt.y - lift };
+
       const wrapped =
         prevCoord &&
         (Math.abs(c[0] - prevCoord[0]) > 180 || Math.hypot(pt.x - prevPt.x, pt.y - prevPt.y) > maxJump);
@@ -122,13 +132,52 @@ export function renderStageOverlay({
     return hasSegment;
   };
 
-  // 0. Draw Upcoming Route Preview + Vivid Glowing Traveled Trail (60fps, zero 3D-terrain clipping!)
+  // -1. Subtle Deep-Space Starfield on dark globes & Drifting High-Altitude Clouds beneath flights
+  if (theme.isDark && trip.projection !== 'mercator') {
+    ctx.save();
+    for (let i = 0; i < 28; i++) {
+      const sx = ((i * 197.3) % 1) * width;
+      const sy = ((i * 83.7) % 1) * (height * 0.24);
+      const twinkle = 0.25 + 0.35 * Math.sin(timeSec * 1.4 + i * 2.1);
+      ctx.fillStyle = `rgba(226, 232, 240, ${twinkle * 0.45})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy, (i % 3 === 0 ? 1.4 : 0.9) * uiScale, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  const isFlyingNow = frame?.activeLeg?.mode === 'flight' && frame?.phase === 'travel';
+  if (trip.showClouds !== false && (isFlyingNow || theme.id === 'alpine' || theme.id === 'satellite')) {
+    ctx.save();
+    const cloudAlpha = isFlyingNow ? 0.14 : 0.08;
+    for (let i = 0; i < 5; i++) {
+      const speed = 10 + (i % 3) * 6;
+      const cx = (((i * 213 + timeSec * speed) % (width + 260)) - 130);
+      const cy = height * (0.18 + i * 0.16);
+      const rx = (85 + (i % 3) * 35) * uiScale;
+      const ry = (26 + (i % 2) * 14) * uiScale;
+      const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, rx);
+      grad.addColorStop(0, `rgba(255, 255, 255, ${cloudAlpha})`);
+      grad.addColorStop(0.55, `rgba(226, 232, 240, ${cloudAlpha * 0.45})`);
+      grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // 0. Draw Upcoming Route Preview + Vivid Glowing Traveled Trail (with 3D Sky Flight Arcs!)
   const trailStyle = trip.trailStyle || 'neon';
+  const useSkyArcs = trip.showSkyArcs !== false;
   const allLegs = timeline?.legMeta || [];
 
   // 0a. Subtle dashed preview of the full upcoming itinerary
   allLegs.forEach((leg) => {
     if (!leg.coords || leg.coords.length < 2) return;
+    const liftPx = useSkyArcs && leg.mode === 'flight' ? getFlightLiftPx(leg.distanceKm) : 0;
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -136,7 +185,7 @@ export function renderStageOverlay({
     ctx.strokeStyle = leg.color || '#38bdf8';
     ctx.globalAlpha = frame ? 0.28 : 0.22;
     ctx.lineWidth = 2.4 * uiScale;
-    if (tracePolyline(leg.coords)) {
+    if (tracePolyline(leg.coords, { liftPx, fullLength: leg.coords.length })) {
       ctx.stroke();
     }
     ctx.restore();
@@ -144,13 +193,27 @@ export function renderStageOverlay({
 
   // 0b. Glowing Traveled Trail left behind the vehicle (or full route when idle at t=0)
   const activeTrails = frame ? frame.traveledByLeg || [] : allLegs;
-  activeTrails.forEach((leg) => {
+  activeTrails.forEach((leg, idx) => {
     if (!leg.coords || leg.coords.length < 2) return;
     const color = leg.color || '#38bdf8';
+    const fullMeta = allLegs[idx] || leg;
+    const fullLen = fullMeta.coords?.length || leg.coords.length;
+    const isFlightArc = useSkyArcs && leg.mode === 'flight';
+    const liftPx = isFlightArc ? getFlightLiftPx(leg.distanceKm) : 0;
 
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
+
+    // Ground shadow ribbon directly beneath elevated 3D sky flight arcs
+    if (isFlightArc) {
+      ctx.save();
+      ctx.setLineDash([4 * uiScale, 5 * uiScale]);
+      ctx.strokeStyle = theme.isDark ? 'rgba(2, 6, 23, 0.55)' : 'rgba(15, 23, 42, 0.28)';
+      ctx.lineWidth = 3.2 * uiScale;
+      if (tracePolyline(leg.coords, { liftPx: 0 })) ctx.stroke();
+      ctx.restore();
+    }
 
     if (trailStyle === 'dashed') {
       ctx.setLineDash([10 * uiScale, 7 * uiScale]);
@@ -161,11 +224,11 @@ export function renderStageOverlay({
       ctx.strokeStyle = color;
       ctx.globalAlpha = 0.28;
       ctx.lineWidth = 12 * uiScale;
-      if (tracePolyline(leg.coords)) ctx.stroke();
+      if (tracePolyline(leg.coords, { liftPx, fullLength: fullLen })) ctx.stroke();
 
       ctx.globalAlpha = 0.45;
       ctx.lineWidth = 7.5 * uiScale;
-      if (tracePolyline(leg.coords)) ctx.stroke();
+      if (tracePolyline(leg.coords, { liftPx, fullLength: fullLen })) ctx.stroke();
     }
 
     // Pass 2: Main vivid colored trail
@@ -174,7 +237,7 @@ export function renderStageOverlay({
     ctx.lineWidth = (trailStyle === 'neon' ? 4.4 : 4.0) * uiScale;
     ctx.shadowColor = color;
     ctx.shadowBlur = (trailStyle === 'neon' ? 14 : 6) * uiScale;
-    if (tracePolyline(leg.coords)) ctx.stroke();
+    if (tracePolyline(leg.coords, { liftPx, fullLength: fullLen })) ctx.stroke();
 
     // Pass 3: Luminous white inner filament for crisp high-contrast visibility over any map
     if (trailStyle !== 'dashed') {
@@ -182,7 +245,7 @@ export function renderStageOverlay({
       ctx.strokeStyle = '#ffffff';
       ctx.globalAlpha = trailStyle === 'neon' ? 0.78 : 0.4;
       ctx.lineWidth = 1.45 * uiScale;
-      if (tracePolyline(leg.coords)) ctx.stroke();
+      if (tracePolyline(leg.coords, { liftPx, fullLength: fullLen })) ctx.stroke();
     }
 
     ctx.restore();
@@ -255,26 +318,37 @@ export function renderStageOverlay({
     }
   });
 
-  // 2. Draw Moving Vehicle & Floating Distance Pill (when not in outro)
+  // 2. Draw Moving Vehicle & Floating Distance Pill (elevated into 3D sky on flight legs!)
   if (frame && frame.phase !== 'outro' && frame.position) {
-    const posPx = project(frame.position);
-    if (posPx) {
-      // Compute screen-space angle so vehicle aligns accurately even with 3D pitch & globe rotation
-      let angleRad = (frame.bearing * Math.PI) / 180;
+    const basePosPx = project(frame.position);
+    if (basePosPx) {
       const leg = frame.activeLeg;
+      const mode = leg?.mode || 'flight';
+      const color = leg?.color || '#38bdf8';
+      const liftPx =
+        useSkyArcs && mode === 'flight' ? getFlightLiftPx(leg?.distanceKm) * (frame.altitude || 0) : 0;
+      const posPx = { x: basePosPx.x, y: basePosPx.y - liftPx };
+
+      // Compute screen-space angle along the (possibly elevated!) route so aircraft nose pitches cleanly on takeoff/landing
+      let angleRad = (frame.bearing * Math.PI) / 180;
       if (leg && leg.coords && leg.coords.length >= 2) {
         const traveled = frame.traveledByLeg?.[frame.traveledByLeg.length - 1]?.coords;
         if (traveled && traveled.length >= 2) {
-          const pA = project(traveled[Math.max(0, traveled.length - 3)]);
-          const pB = project(traveled[traveled.length - 1]);
-          if (pA && pB && Math.hypot(pB.x - pA.x, pB.y - pA.y) > 0.5) {
-            angleRad = Math.atan2(pB.y - pA.y, pB.x - pA.x) + Math.PI / 2;
+          const idxA = Math.max(0, traveled.length - 3);
+          const idxB = traveled.length - 1;
+          const fullDenom = Math.max(1, leg.coords.length - 1);
+          const maxLift = useSkyArcs && mode === 'flight' ? getFlightLiftPx(leg.distanceKm) : 0;
+          const rawA = project(traveled[idxA]);
+          const rawB = project(traveled[idxB]);
+          if (rawA && rawB) {
+            const pA = { x: rawA.x, y: rawA.y - maxLift * Math.sin(Math.PI * Math.min(1, idxA / fullDenom)) };
+            const pB = { x: rawB.x, y: rawB.y - maxLift * Math.sin(Math.PI * Math.min(1, idxB / fullDenom)) };
+            if (Math.hypot(pB.x - pA.x, pB.y - pA.y) > 0.5) {
+              angleRad = Math.atan2(pB.y - pA.y, pB.x - pA.x) + Math.PI / 2;
+            }
           }
         }
       }
-
-      const mode = leg?.mode || 'flight';
-      const color = leg?.color || '#38bdf8';
 
       drawVehicleOnCanvas(
         ctx,
@@ -495,8 +569,8 @@ export function renderStageOverlay({
     }
   }
 
-  // 5. Cinematic Trip Recap Outro Card (built for Reels!)
-  if (trip.showOutro !== false && frame && frame.phase === 'outro') {
+  // 5. Cinematic Trip Recap Outro Card (opt-in only!)
+  if (Boolean(trip.showOutro) && frame && frame.phase === 'outro') {
     const t = easeOutQuint(Math.min(1, frame.outroProgress / 0.35));
     ctx.save();
     ctx.fillStyle = `rgba(5, 8, 18, ${0.68 * t})`;

@@ -73,7 +73,7 @@ function ExportPanel() {
         </div>
         <div className="flex justify-between">
           <span className="text-slate-400">Trip Recap Outro</span>
-          <span className="font-mono-num text-slate-200">{trip.showOutro !== false ? 'Included' : 'Off'}</span>
+          <span className="font-mono-num text-slate-200">{trip.showOutro ? 'Included' : 'Off'}</span>
         </div>
       </div>
 

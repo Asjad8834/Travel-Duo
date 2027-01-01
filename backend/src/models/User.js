@@ -34,6 +34,35 @@ const userSchema = new mongoose.Schema(
       default: 'New Delhi, India',
       maxlength: 80,
     },
+    isVerified: {
+      type: Boolean,
+      default: false,
+    },
+    role: {
+      type: String,
+      enum: ['user', 'admin'],
+      default: 'user',
+    },
+    isBanned: {
+      type: Boolean,
+      default: false,
+    },
+    otpHash: {
+      type: String,
+      default: null,
+    },
+    otpExpiresAt: {
+      type: Date,
+      default: null,
+    },
+    otpAttempts: {
+      type: Number,
+      default: 0,
+    },
+    otpLastSentAt: {
+      type: Date,
+      default: null,
+    },
   },
   { timestamps: true }
 );
@@ -46,6 +75,9 @@ userSchema.methods.toSafeObject = function () {
     avatarColor: this.avatarColor,
     bio: this.bio,
     homeCity: this.homeCity,
+    isVerified: this.isVerified,
+    role: this.role,
+    isBanned: this.isBanned,
     createdAt: this.createdAt,
   };
 };
