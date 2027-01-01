@@ -21,6 +21,70 @@ function downsampleCoords(coords, maxPoints = 140) {
   return out;
 }
 
+async function fetchOpenMeteo(query) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query)}&count=8&language=en&format=json`;
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (data.results || []).map((r) => {
+      const code = (r.country_code || '').toUpperCase();
+      const regionParts = [r.admin1, r.country].filter((x) => x && x !== r.name);
+      return {
+        name: r.name,
+        country: r.country || '',
+        countryCode: code,
+        flag: countryCodeToFlag(code),
+        displayName: regionParts.length ? `${r.name}, ${regionParts.join(', ')}` : r.name,
+        coordinates: [Math.round(r.longitude * 1e5) / 1e5, Math.round(r.latitude * 1e5) / 1e5],
+        type: r.feature_code?.startsWith('PPL') ? 'City' : 'Place',
+      };
+    });
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchNominatim(query) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&format=jsonv2&addressdetails=1&limit=6&accept-language=en`;
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'TravelDuoStudio/1.0 (https://asjadiftakhar.com)' },
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (Array.isArray(data) ? data : []).map((r) => {
+      const addr = r.address || {};
+      const code = (addr.country_code || '').toUpperCase();
+      const name = r.name || addr.city || addr.town || addr.village || addr.state || query;
+      const country = addr.country || '';
+      const regionParts = [addr.city !== name ? addr.city : '', addr.state, country].filter(
+        (x) => x && x !== name
+      );
+      return {
+        name,
+        country,
+        countryCode: code,
+        flag: countryCodeToFlag(code),
+        displayName: regionParts.length ? `${name}, ${[...new Set(regionParts)].join(', ')}` : r.display_name || name,
+        coordinates: [Math.round(parseFloat(r.lon) * 1e5) / 1e5, Math.round(parseFloat(r.lat) * 1e5) / 1e5],
+        type: r.type ? r.type.charAt(0).toUpperCase() + r.type.slice(1) : 'Place',
+      };
+    });
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function searchPlaces(req, res) {
   const rawQuery = (req.query.q || '').trim();
   if (!rawQuery) {
@@ -28,6 +92,10 @@ async function searchPlaces(req, res) {
   }
 
   const qLower = rawQuery.toLowerCase();
+  if (searchCache.has(qLower)) {
+    return res.json({ places: searchCache.get(qLower) });
+  }
+
   const localMatches = POPULAR_PLACES.filter(
     (p) =>
       p.name.toLowerCase().includes(qLower) ||
@@ -35,67 +103,30 @@ async function searchPlaces(req, res) {
       p.displayName.toLowerCase().includes(qLower)
   ).slice(0, 6);
 
-  if (searchCache.has(qLower)) {
-    return res.json({ places: searchCache.get(qLower) });
+  // Query both Open-Meteo (cities/towns, cloud-friendly) and Nominatim (landmarks/beaches/airports) in parallel
+  const [meteoPlaces, nomPlaces] = await Promise.all([
+    fetchOpenMeteo(rawQuery),
+    fetchNominatim(rawQuery),
+  ]);
+
+  const seen = new Set();
+  const merged = [];
+  for (const item of [...localMatches, ...meteoPlaces, ...nomPlaces]) {
+    if (!item?.coordinates || Number.isNaN(item.coordinates[0]) || Number.isNaN(item.coordinates[1])) continue;
+    const key = `${item.name.toLowerCase()}|${(item.countryCode || item.country).toLowerCase()}|${item.coordinates[0].toFixed(1)},${item.coordinates[1].toFixed(1)}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(item);
+    }
+    if (merged.length >= 10) break;
   }
 
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
-
-    const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(rawQuery)}&limit=8&lang=en`;
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: { 'User-Agent': 'TravelDuoStudio/1.0' },
-    });
-    clearTimeout(timer);
-
-    if (!response.ok) {
-      return res.json({ places: localMatches });
-    }
-
-    const data = await response.json();
-    const remotePlaces = (data.features || [])
-      .filter((f) => f.geometry && Array.isArray(f.geometry.coordinates))
-      .map((f) => {
-        const props = f.properties || {};
-        const name = props.name || props.city || props.town || props.state || props.country || rawQuery;
-        const country = props.country || '';
-        const countryCode = (props.countrycode || '').toUpperCase();
-        const regionParts = [props.state, country].filter((x) => x && x !== name);
-        return {
-          name,
-          country,
-          countryCode,
-          flag: countryCodeToFlag(countryCode),
-          displayName: regionParts.length ? `${name}, ${regionParts.join(', ')}` : name,
-          coordinates: [
-            Math.round(f.geometry.coordinates[0] * 1e5) / 1e5,
-            Math.round(f.geometry.coordinates[1] * 1e5) / 1e5,
-          ],
-          type: props.osm_value ? props.osm_value.charAt(0).toUpperCase() + props.osm_value.slice(1) : 'Place',
-        };
-      });
-
-    // Deduplicate local + remote by name+country
-    const seen = new Set();
-    const merged = [];
-    for (const item of [...localMatches, ...remotePlaces]) {
-      const key = `${item.name.toLowerCase()}|${(item.countryCode || item.country).toLowerCase()}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        merged.push(item);
-      }
-      if (merged.length >= 10) break;
-    }
-
-    if (searchCache.size > 400) searchCache.clear();
+  if (merged.length > 0) {
+    if (searchCache.size > 500) searchCache.clear();
     searchCache.set(qLower, merged);
-
-    return res.json({ places: merged });
-  } catch {
-    return res.json({ places: localMatches });
   }
+
+  return res.json({ places: merged });
 }
 
 async function computeRoute(req, res) {
@@ -112,7 +143,6 @@ async function computeRoute(req, res) {
 
   const straightKm = haversineKm(from, to);
 
-  // Flights always use great-circle arcs
   if (mode === 'flight') {
     const geometry = greatCircleArc(from, to, 72, 0.08);
     const result = {
@@ -125,7 +155,6 @@ async function computeRoute(req, res) {
     return res.json(result);
   }
 
-  // Ships use smooth curved maritime arcs
   if (mode === 'ship') {
     const geometry = curvedScenicPath(from, to, 56, -0.18);
     const result = {
@@ -138,7 +167,6 @@ async function computeRoute(req, res) {
     return res.json(result);
   }
 
-  // Road/rail/bike/walk: try OSRM real routing if distance is reasonable (< 5500 km)
   if (straightKm < 5500) {
     const osrmProfile = mode === 'bike' ? 'cycling' : mode === 'walk' ? 'foot' : 'driving';
     try {
@@ -172,7 +200,6 @@ async function computeRoute(req, res) {
     }
   }
 
-  // Graceful fallback scenic curve
   const geometry = curvedScenicPath(from, to, 56, mode === 'train' ? 0.1 : 0.14);
   const result = {
     mode,

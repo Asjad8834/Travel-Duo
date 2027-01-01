@@ -72,12 +72,12 @@ export default function TimelineBar({ readOnly = false }) {
       </div>
 
       {/* Scrubbable Progress Track */}
-      <div className="flex-1 flex flex-col gap-1 min-w-0">
-        <div className="flex items-center justify-between text-[11px] font-mono-num text-slate-400">
-          <span>
+      <div className="flex-1 flex flex-col gap-1 min-w-[90px]">
+        <div className="flex items-center justify-between gap-2 text-[11px] font-mono-num text-slate-400 whitespace-nowrap overflow-hidden">
+          <span className="shrink-0">
             {fmtTime(currentTime)} <span className="text-slate-600">/</span> {fmtTime(totalDuration)}
           </span>
-          <span className="hidden sm:inline text-slate-400">
+          <span className="hidden xl:inline text-slate-400 truncate">
             {totalDays} {totalDays === 1 ? 'day' : 'days'} · {trip.stops.length} stops ·{' '}
             <span className="text-amber-300 font-semibold">{formatDistance(totalKm, trip.unit)}</span>
           </span>

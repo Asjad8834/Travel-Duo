@@ -246,6 +246,12 @@ export default function MapStage({ readOnly = false }) {
 
     mapRef.current = map;
 
+    // Quietly provide a 1x1 dot fallback for any optional missing sprite icons (e.g. "circle-11")
+    map.on('styleimagemissing', (e) => {
+      if (!e?.id || map.hasImage(e.id)) return;
+      map.addImage(e.id, { width: 1, height: 1, data: new Uint8Array([0, 0, 0, 0]) });
+    });
+
     map.on('style.load', () => {
       styleReadyRef.current = true;
       try {
@@ -346,7 +352,7 @@ export default function MapStage({ readOnly = false }) {
     prevThemeRef.current = trip.theme;
     styleReadyRef.current = false;
     const themeObj = MAP_THEMES[trip.theme] || MAP_THEMES.midnight;
-    map.setStyle(themeObj.style);
+    map.setStyle(themeObj.style, { diff: false });
   }, [trip.theme]);
 
   // Switch 3D Globe vs Mercator projection

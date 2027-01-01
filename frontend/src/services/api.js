@@ -42,7 +42,7 @@ const QUICK_PLACES = [
   { name: 'New York', country: 'United States', countryCode: 'US', coordinates: [-74.006, 40.7128] },
 ].map((p) => ({ ...p, flag: codeToFlag(p.countryCode), displayName: `${p.name}, ${p.country}` }));
 
-async function directPhotonSearch(q) {
+async function directGlobalSearch(q) {
   const trimmed = (q || '').trim();
   if (!trimmed) return QUICK_PLACES.slice(0, 10);
 
@@ -51,45 +51,70 @@ async function directPhotonSearch(q) {
     (p) => p.name.toLowerCase().includes(qLower) || p.country.toLowerCase().includes(qLower)
   );
 
-  try {
-    const res = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(trimmed)}&limit=8&lang=en`);
-    if (!res.ok) return local;
-    const data = await res.json();
-    const remote = (data.features || [])
-      .filter((f) => f.geometry?.coordinates)
-      .map((f) => {
-        const props = f.properties || {};
-        const name = props.name || props.city || props.town || props.state || props.country || trimmed;
-        const country = props.country || '';
-        const countryCode = (props.countrycode || '').toUpperCase();
-        const region = [props.state, country].filter((x) => x && x !== name).join(', ');
+  const fetchOpenMeteo = async () => {
+    try {
+      const res = await fetch(
+        `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(trimmed)}&count=8&language=en&format=json`
+      );
+      if (!res.ok) return [];
+      const data = await res.json();
+      return (data.results || []).map((r) => {
+        const code = (r.country_code || '').toUpperCase();
+        const region = [r.admin1, r.country].filter((x) => x && x !== r.name).join(', ');
+        return {
+          name: r.name,
+          country: r.country || '',
+          countryCode: code,
+          flag: codeToFlag(code),
+          displayName: region ? `${r.name}, ${region}` : r.name,
+          coordinates: [Math.round(r.longitude * 1e5) / 1e5, Math.round(r.latitude * 1e5) / 1e5],
+        };
+      });
+    } catch {
+      return [];
+    }
+  };
+
+  const fetchNominatim = async () => {
+    try {
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(trimmed)}&format=jsonv2&addressdetails=1&limit=6&accept-language=en`
+      );
+      if (!res.ok) return [];
+      const data = await res.json();
+      return (Array.isArray(data) ? data : []).map((r) => {
+        const addr = r.address || {};
+        const code = (addr.country_code || '').toUpperCase();
+        const name = r.name || addr.city || addr.town || addr.village || trimmed;
+        const country = addr.country || '';
+        const region = [addr.state, country].filter((x) => x && x !== name).join(', ');
         return {
           name,
           country,
-          countryCode,
-          flag: codeToFlag(countryCode),
-          displayName: region ? `${name}, ${region}` : name,
-          coordinates: [
-            Math.round(f.geometry.coordinates[0] * 1e5) / 1e5,
-            Math.round(f.geometry.coordinates[1] * 1e5) / 1e5,
-          ],
+          countryCode: code,
+          flag: codeToFlag(code),
+          displayName: region ? `${name}, ${region}` : r.display_name || name,
+          coordinates: [Math.round(parseFloat(r.lon) * 1e5) / 1e5, Math.round(parseFloat(r.lat) * 1e5) / 1e5],
         };
       });
-
-    const seen = new Set();
-    const merged = [];
-    for (const item of [...local, ...remote]) {
-      const key = `${item.name.toLowerCase()}|${item.countryCode}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        merged.push(item);
-      }
-      if (merged.length >= 10) break;
+    } catch {
+      return [];
     }
-    return merged;
-  } catch {
-    return local;
+  };
+
+  const [meteo, nom] = await Promise.all([fetchOpenMeteo(), fetchNominatim()]);
+  const seen = new Set();
+  const merged = [];
+  for (const item of [...local, ...meteo, ...nom]) {
+    if (!item?.coordinates || Number.isNaN(item.coordinates[0])) continue;
+    const key = `${item.name.toLowerCase()}|${item.countryCode}|${item.coordinates[0].toFixed(1)},${item.coordinates[1].toFixed(1)}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(item);
+    }
+    if (merged.length >= 10) break;
   }
+  return merged;
 }
 
 async function directRouteFallback(from, to, mode) {
@@ -145,12 +170,12 @@ export const authApi = {
 export const geoApi = {
   search: async (q) => {
     try {
-      const { data } = await api.get('/geo/search', { params: { q }, timeout: 2500 });
-      if (Array.isArray(data?.places)) return data.places;
+      const { data } = await api.get('/geo/search', { params: { q }, timeout: 4500 });
+      if (Array.isArray(data?.places) && data.places.length > 0) return data.places;
     } catch {
-      // Backend offline or restarting — seamlessly query Photon directly!
+      // Backend offline or timed out — seamlessly query Open-Meteo & Nominatim directly!
     }
-    return directPhotonSearch(q);
+    return directGlobalSearch(q);
   },
   route: async (from, to, mode) => {
     try {

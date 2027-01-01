@@ -10,10 +10,7 @@ export const MAP_THEMES = {
     sky: {
       'sky-color': '#040712',
       'horizon-color': '#102447',
-      'fog-color': '#0a162d',
       'sky-horizon-blend': 0.55,
-      'horizon-fog-blend': 0.65,
-      'fog-ground-blend': 0.35,
     },
     isDark: true,
     hudBg: 'rgba(8, 12, 24, 0.84)',
@@ -36,9 +33,7 @@ export const MAP_THEMES = {
     sky: {
       'sky-color': '#0284c7',
       'horizon-color': '#bae6fd',
-      'fog-color': '#e0f2fe',
       'sky-horizon-blend': 0.5,
-      'horizon-fog-blend': 0.55,
     },
     isDark: false,
     hudBg: 'rgba(15, 23, 42, 0.86)',
@@ -61,10 +56,7 @@ export const MAP_THEMES = {
     sky: {
       'sky-color': '#071124',
       'horizon-color': '#f59e0b',
-      'fog-color': '#1e293b',
       'sky-horizon-blend': 0.45,
-      'horizon-fog-blend': 0.6,
-      'fog-ground-blend': 0.35,
     },
     isDark: true,
     hudBg: 'rgba(9, 17, 29, 0.84)',
@@ -150,10 +142,7 @@ export const MAP_THEMES = {
     sky: {
       'sky-color': '#020617',
       'horizon-color': '#2563eb',
-      'fog-color': '#0c2340',
       'sky-horizon-blend': 0.45,
-      'horizon-fog-blend': 0.55,
-      'fog-ground-blend': 0.35,
     },
     isDark: true,
     hudBg: 'rgba(6, 13, 28, 0.82)',
@@ -209,7 +198,7 @@ export const MAP_THEMES = {
     sky: {
       'sky-color': '#1e293b',
       'horizon-color': '#d6c7ae',
-      'fog-color': '#e7dcc8',
+      'sky-horizon-blend': 0.45,
     },
     isDark: false,
     hudBg: 'rgba(24, 20, 15, 0.88)',
