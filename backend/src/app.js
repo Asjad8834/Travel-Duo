@@ -11,6 +11,7 @@ const uploadRoutes = require('./routes/uploadRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 
 const app = express();
+app.set('trust proxy', 1);
 
 const allowedOrigins = [
   process.env.CLIENT_URL || 'http://localhost:5173',

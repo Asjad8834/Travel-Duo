@@ -10,10 +10,11 @@ const OTP_COOLDOWN_MS = 30 * 1000; // 30 seconds between resends
 const MAX_OTP_ATTEMPTS = 5;
 
 function setAuthCookie(res, token) {
+  const isProd = process.env.NODE_ENV === 'production';
   res.cookie('td_token', token, {
     httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
+    sameSite: isProd ? 'none' : 'lax',
+    secure: isProd,
     maxAge: 30 * 24 * 60 * 60 * 1000,
   });
 }

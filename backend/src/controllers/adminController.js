@@ -7,10 +7,11 @@ const { signToken, getConfiguredAdminEmail, isStrictAdminUser } = require('../mi
 const { sendAdminNoticeEmail } = require('../utils/mailer');
 
 function setAuthCookie(res, token) {
+  const isProd = process.env.NODE_ENV === 'production';
   res.cookie('td_token', token, {
     httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
+    sameSite: isProd ? 'none' : 'lax',
+    secure: isProd,
     maxAge: 30 * 24 * 60 * 60 * 1000,
   });
 }

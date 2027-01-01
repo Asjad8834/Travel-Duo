@@ -1,10 +1,12 @@
 import axios from 'axios';
 import { greatCircleArc, curvedScenicPath, polylineCumulativeDistances, haversineKm } from '../engine/geoEngine';
 
+const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+
 export const api = axios.create({
-  baseURL: '/api',
+  baseURL: API_ORIGIN ? `${API_ORIGIN}/api` : '/api',
   withCredentials: true,
-  timeout: 12000,
+  timeout: 25000,
 });
 
 api.interceptors.request.use((config) => {
@@ -178,7 +180,10 @@ export const uploadApi = {
     fd.append('photo', file);
     return api
       .post('/uploads/photo', fd, { headers: { 'Content-Type': 'multipart/form-data' } })
-      .then((r) => r.data);
+      .then((r) => ({
+        ...r.data,
+        url: r.data?.url && API_ORIGIN && r.data.url.startsWith('/') ? `${API_ORIGIN}${r.data.url}` : r.data?.url,
+      }));
   },
 };
 
